@@ -49,7 +49,8 @@ void ForgetDoctrineSaveAs(not_null<DocumentData*> document, bool completed = fal
 
 [[nodiscard]] bool ShouldSkipDuplicateDownload(
 	not_null<DocumentData*> document,
-	const QString &toFile);
+	const QString &toFile,
+	FullMsgId contextId = {});
 
 // Recorded save path of a library entry for this attachment, or empty.
 [[nodiscard]] QString RecordedDocumentPath(
@@ -59,6 +60,10 @@ void ForgetDoctrineSaveAs(not_null<DocumentData*> document, bool completed = fal
 // True when the library has a source row for this attachment, even if
 // the recorded file no longer exists at its path.
 [[nodiscard]] bool HasRecordedSource(
+	not_null<DocumentData*> document,
+	FullMsgId contextId);
+
+[[nodiscard]] QString CanonicalOpenPath(
 	not_null<DocumentData*> document,
 	FullMsgId contextId);
 
@@ -109,13 +114,16 @@ void ReportSaveEntry(const QString &where, FullMsgId contextId);
 // Toast when the dedup gate skipped a download the library already has.
 void NotifyDuplicateSkipped(
 	const QString &toFile,
-	not_null<DocumentData*> document);
+	not_null<DocumentData*> document,
+	FullMsgId contextId = {});
 
 void AddSowTagMenuActions(
 	not_null<Ui::PopupMenu*> menu,
 	HistoryItem *item,
 	const QString &selectedText,
 	const ClickHandlerPtr &link = {});
+
+[[nodiscard]] int RepairAugmentedNames();
 
 } // namespace SexCat
 

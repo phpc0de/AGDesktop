@@ -39,6 +39,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QMimeDatabase>
 
 // AyuGram includes
+#include "ayu/sexcat/sexcat_save_hook.h"
 #include "ayu/ui/boxes/plugin_info_box.h"
 #include <QtCore/QFile>
 
@@ -318,7 +319,9 @@ void ResolveDocument(
 			showDocument();
 			return;
 		}
-		const auto path = document->filepath(true);
+		const auto path = SexCat::CanonicalOpenPath(
+			document,
+			item ? item->fullId() : FullMsgId());
 		if (!path.isEmpty()) {
 			auto context = QVariant();
 			if (item) {

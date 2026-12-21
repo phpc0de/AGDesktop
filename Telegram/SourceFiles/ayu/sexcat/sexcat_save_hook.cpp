@@ -25,6 +25,8 @@
 #include "history/history.h"
 #include "history/history_item.h"
 #include "lang_auto.h"
+#include "main/main_account.h"
+#include "main/main_domain.h"
 #include "main/main_session.h"
 #include "rpl/rpl.h"
 #include "storage/storage_account.h"
@@ -60,7 +62,7 @@ struct PendingSaveAs {
 	QStringList sourceTags;
 };
 
-constexpr auto kPendingSaveAsMax = 32;
+constexpr auto kPendingSaveAsMax = 512;
 
 std::map<DocumentData*, PendingSaveAs> &PendingMap() {
 	static std::map<DocumentData*, PendingSaveAs> result;
@@ -459,9 +461,10 @@ void DedupeOrRecordHashed(
 	}
 	if (live) {
 		if (pendingId > 0) {
-			Database::instance().DropUnhashedRecord(pendingId);
+			Database::instance().UpdateRowSha(pendingId, sha);
+			Database::instance().ReplaceSourceTags(pendingId, origin.tags);
 		}
-		LogFailure(u"duplicate content, record skipped: "_q + savedPath);
+		LogFailure(u"duplicate content, record kept: "_q + savedPath);
 	} else if (!liveHits.empty()) {
 		Database::instance().Relink(liveHits.front().id, savedPath);
 		if (pendingId > 0) {
@@ -572,8 +575,8 @@ void FinishHashedRecord(
 		}
 	}
 	if (live) {
-		Database::instance().DropUnhashedRecord(rowId);
-		LogFailure(u"duplicate content, pending record dropped: "_q + savedPath);
+		Database::instance().UpdateRowSha(rowId, sha);
+		LogFailure(u"duplicate content, record kept: "_q + savedPath);
 	} else if (!liveHits.empty()) {
 		Database::instance().Relink(liveHits.front().id, savedPath);
 		Database::instance().DropUnhashedRecord(rowId);
@@ -662,7 +665,8 @@ void ResolveHashAndPersist(
 
 [[nodiscard]] std::optional<Entry> FindRecordedForDocument(
 		not_null<DocumentData*> document,
-		const QString &toFile) {
+		const QString &toFile,
+		FullMsgId contextId = {}) {
 	const auto info = QFileInfo(toFile);
 	const auto fileMatches = (document->size > 0
 		&& info.isFile()
@@ -676,11 +680,14 @@ void ResolveHashAndPersist(
 			}
 		}
 	}
-	const auto i = PendingMap().find(document.get());
-	if (i == end(PendingMap())) {
-		return std::nullopt;
+	auto item = (HistoryItem *)nullptr;
+	if (!contextId) {
+		const auto i = PendingMap().find(document.get());
+		if (i != end(PendingMap())) {
+			contextId = i->second.contextId;
+		}
 	}
-	const auto item = document->owner().message(i->second.contextId);
+	item = contextId ? document->owner().message(contextId) : nullptr;
 	if (!item || !item->isRegular()) {
 		return std::nullopt;
 	}
@@ -721,7 +728,8 @@ constexpr auto kMaxNameTags = 8;
 constexpr auto kMaxDialogTitleNameLength = 120;
 constexpr auto kMinNameLimit = 40;
 constexpr auto kMaxPathComponent = 255;
-constexpr auto kMaxWinPath = 260;
+// WHY: MAX_PATH counts the terminating NUL, so 260 is one over.
+constexpr auto kMaxWinPath = 259;
 
 [[nodiscard]] bool IsReservedWindowsName(const QString &name) {
 	static const auto reserved = [] {
@@ -753,6 +761,21 @@ constexpr auto kMaxWinPath = 260;
 	return std::clamp(kMaxWinPath - used, kMinNameLimit, kMaxPathComponent);
 }
 
+[[nodiscard]] bool SegmentIsKnownTags(
+		const QString &segment,
+		const QStringList &tags) {
+	auto seen = false;
+	for (const auto &token : segment.split(u' ')) {
+		if (token.isEmpty()) {
+			continue;
+		} else if (!token.startsWith(u'#') || !tags.contains(token.mid(1))) {
+			return false;
+		}
+		seen = true;
+	}
+	return seen;
+}
+
 // Q49 naming: "<stem> - <blob> - <#tags>.<ext>", absent segments and
 // their separators dropped; the blob is the only soft segment.
 // WHY: Windows takes the extension from the last dot, so the original
@@ -779,7 +802,30 @@ constexpr auto kMaxWinPath = 260;
 	// exact idempotency: conforming names carry every non-empty segment,
 	// so legacy tags-first names still re-wrap to the current grammar
 	const auto tagSegment = tags.join(u' ');
-	const auto segments = stem.split(u" - "_q);
+	auto segments = stem.split(u" - "_q);
+	// WHY: a save-as pass capped at 120 chars baked a truncated copy of
+	// the blob and tags into the stem; leaving it in yields stacked
+	// double segments that hit the Windows MAX_PATH wall.
+	auto stemSegments = QStringList();
+	for (const auto &segment : segments) {
+		if (segment.isEmpty()) {
+			continue;
+		}
+		const auto truncatedBlob = !parts.title.isEmpty()
+			&& parts.title.startsWith(segment)
+			&& segment.size() < parts.title.size();
+		const auto staleTags = SegmentIsKnownTags(segment, tags);
+		if (truncatedBlob || staleTags) {
+			continue;
+		}
+		stemSegments.push_back(segment);
+	}
+	// WHY: the stem may itself prefix the title; keep the first segment rather than an empty one.
+	if (stemSegments.isEmpty() && !segments.isEmpty()) {
+		stemSegments.push_back(segments.front());
+	}
+	segments = stemSegments;
+	stem = segments.join(u" - "_q);
 	if ((parts.title.isEmpty() || segments.contains(parts.title))
 		&& (tagSegment.isEmpty() || segments.contains(tagSegment))) {
 		return {};
@@ -843,11 +889,19 @@ constexpr auto kMaxWinPath = 260;
 		const QString &candidate) {
 	const auto dir = info.dir();
 	const auto dot = candidate.lastIndexOf(u'.');
-	const auto stem = (dot > 0) ? candidate.left(dot) : candidate;
+	auto stem = (dot > 0) ? candidate.left(dot) : candidate;
 	const auto ext = (dot > 0) ? candidate.mid(dot) : QString();
 	auto target = dir.filePath(candidate);
+	// WHY: " (2)" pushes the name past the candidate's budget; the stem pays for it.
+	const auto room = kMaxWinPath - dir.path().size() - 1;
 	for (auto i = 2; QFileInfo::exists(target) && i < kAugmentedNameTries; ++i) {
-		target = dir.filePath(stem + u" (%1)"_q.arg(i) + ext);
+		const auto suffix = u" (%1)"_q.arg(i);
+		const auto stemRoom = room - suffix.size() - ext.size();
+		if (stemRoom < 1) {
+			break;
+		}
+		stem = LeftAtCodePoint(stem, stemRoom).trimmed();
+		target = dir.filePath(stem + suffix + ext);
 	}
 	return target;
 }
@@ -993,14 +1047,15 @@ void ReportSaveEntry(const QString &where, FullMsgId contextId) {
 
 bool ShouldSkipDuplicateDownload(
 		not_null<DocumentData*> document,
-		const QString &toFile) {
+		const QString &toFile,
+		FullMsgId contextId) {
 	EnsureDownloadListener();
 	if (!Enabled()
 		|| !Database::instance().Enabled()
 		|| toFile.isEmpty()) {
 		return false;
 	}
-	const auto hit = FindRecordedForDocument(document, toFile);
+	const auto hit = FindRecordedForDocument(document, toFile, contextId);
 	if (hit) {
 		LogFailure(u"skipping duplicate download, already in library: "_q + toFile);
 		return true;
@@ -1066,6 +1121,18 @@ bool HasRecordedSource(
 		item->id,
 		ResolveAttachIndex(item),
 		document->size).has_value();
+}
+
+QString CanonicalOpenPath(
+		not_null<DocumentData*> document,
+		FullMsgId contextId) {
+	const auto current = document->filepath(true);
+	if (!current.isEmpty() && QFileInfo::exists(current)) {
+		return current;
+	}
+	// Q10: PotPlayer titles the path we hand it; the library has the current name.
+	const auto recorded = RecordedDocumentPath(document, contextId);
+	return recorded.isEmpty() ? current : recorded;
 }
 
 bool ShouldTrackDownloadHash() {
@@ -1166,8 +1233,8 @@ void MarkDocumentSaveAs(
 		FullMsgId contextId,
 		const QStringList &sourceTags) {
 	auto &map = PendingMap();
-	if (map.size() >= size_t(kPendingSaveAsMax)) {
-		map.clear();
+	while (map.size() >= size_t(kPendingSaveAsMax)) {
+		map.erase(map.begin());
 	}
 	map[document.get()] = PendingSaveAs{ contextId, sourceTags };
 }
@@ -1373,8 +1440,9 @@ QString AdjustDocumentSaveTarget(
 // and relink the row, so "already saved" also means "correctly named".
 [[nodiscard]] QString HealSkippedDuplicate(
 		not_null<DocumentData*> document,
-		const QString &toFile) {
-	const auto hit = FindRecordedForDocument(document, toFile);
+		const QString &toFile,
+		FullMsgId contextId = {}) {
+	const auto hit = FindRecordedForDocument(document, toFile, contextId);
 	if (!hit
 		|| hit->saved_path.isEmpty()
 		|| !QFileInfo::exists(hit->saved_path)) {
@@ -1408,15 +1476,27 @@ QString AdjustDocumentSaveTarget(
 
 void NotifyDuplicateSkipped(
 		const QString &toFile,
-		not_null<DocumentData*> document) {
+		not_null<DocumentData*> document,
+		FullMsgId contextId) {
 	LogFailure(u"duplicate download skipped: "_q + toFile);
 	if (!Enabled()) {
 		return;
 	}
+	const auto healed = HealSkippedDuplicate(document, toFile, contextId);
+	// Q6: point the unloaded doc at the recorded copy; next click opens.
+	if (healed != toFile
+		&& !healed.isEmpty()
+		&& !document->location(true).check()) {
+		document->setLocation(Core::FileLocation(healed));
+		document->session().local().writeFileLocation(
+			document->mediaKey(),
+			Core::FileLocation(healed));
+		document->owner().requestDocumentViewRepaint(document);
+	}
 	ShowToastText(tr::lng_sexcat_already_saved(
 		tr::now,
 		lt_path,
-		HealSkippedDuplicate(document, toFile)));
+		healed));
 }
 
 // Retro-tag: hang already downloaded records of this message on a tag.
@@ -1526,6 +1606,60 @@ void AddSowTagMenuActions(
 		}
 	}
 	AddRetroTagMenuActions(menu, item);
+}
+
+int RepairAugmentedNames() {
+	constexpr auto kRepairScanLimit = 20000;
+	if (!Enabled() || !Database::instance().Enabled()) {
+		return -1;
+	}
+	const auto liveItem = [](int64 peerId, int64 msgId) -> HistoryItem* {
+		for (const auto &account : Core::App().domain().orderedAccounts()) {
+			const auto session = account->maybeSession();
+			if (!session) {
+				continue;
+			}
+			const auto item = session->data().message(
+				PeerId(uint64(peerId)),
+				MsgId(msgId));
+			if (item) {
+				return item;
+			}
+		}
+		return nullptr;
+	};
+	auto repaired = 0;
+	const auto rows = Database::instance().Recent(kRepairScanLimit, {});
+	for (const auto &entry : rows) {
+		const auto path = entry.saved_path;
+		const auto info = QFileInfo(path);
+		if (path.isEmpty() || !info.exists() || !info.isFile()) {
+			continue;
+		}
+		const auto item = liveItem(entry.src_peer_id, entry.src_msg_id);
+		if (!item || !item->isRegular()) {
+			continue;
+		}
+		const auto candidate = BuildAugmentedName(
+			info.fileName(),
+			AugmentNameParts(item),
+			NameLimitForDir(info.dir().path()),
+			true);
+		if (candidate.isEmpty()) {
+			continue;
+		}
+		const auto target = UniqueAugmentedTarget(info, candidate);
+		if (target.isEmpty() || target == path) {
+			continue;
+		}
+		if (!QFile::rename(path, target)) {
+			LogFailure(u"repair rename failed: %1 -> %2"_q.arg(path, target));
+			continue;
+		}
+		Database::instance().Relink(entry.id, target);
+		++repaired;
+	}
+	return repaired;
 }
 
 } // namespace SexCat

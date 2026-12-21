@@ -2468,7 +2468,8 @@ void History::setFolderPointer(Data::Folder *folder) {
 	if (_folder == folder) {
 		return;
 	}
-	if (isPinnedDialog(FilterId())) {
+	const auto wasPinned = isPinnedDialog(FilterId());
+	if (wasPinned) {
 		owner().setChatPinned(this, FilterId(), false);
 	}
 	const auto wasKnown = folderKnown();
@@ -2494,6 +2495,15 @@ void History::setFolderPointer(Data::Folder *folder) {
 	}
 	if (folder) {
 		folder->registerOne(this);
+	}
+	// WHY: the migration itself unpins from the old list; a server-driven
+	// folder move must not silently drop a locally pinned dialog, so the
+	// pin follows the dialog into the new folder's list.
+	if (wasPinned
+		&& folder
+		&& AyuSettings::getInstance().pinOverride(
+			int64(peer->id.value)).value_or(false)) {
+		owner().setChatPinned(this, FilterId(), true);
 	}
 	session().changes().historyUpdated(this, UpdateFlag::Folder);
 }
@@ -2598,6 +2608,15 @@ void History::applyPinnedUpdate(const MTPDupdateDialogPinned &data) {
 		} else {
 			clearFolder();
 		}
+	}
+	// Q5: a local pin decision wins over a server-side pin event.
+	if (const auto override
+			= AyuSettings::getInstance().pinOverride(int64(peer->id.value))) {
+		if (isPinnedDialog(FilterId()) == *override) {
+			return;
+		}
+		owner().setPinnedFromEntryList(this, *override);
+		return;
 	}
 	owner().setChatPinned(this, FilterId(), data.is_pinned());
 }

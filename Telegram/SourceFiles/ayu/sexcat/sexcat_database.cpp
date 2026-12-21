@@ -210,6 +210,8 @@ std::string LikePattern(const QString &search) {
 	return escaped;
 }
 
+constexpr auto kPendingPositionTtlSec = int64(6 * 3600);
+
 } // namespace
 
 Database &Database::instance() {
@@ -224,6 +226,7 @@ Database::Database() {
 		storage.open_forever();
 		_enabled = true;
 		BackfillLegacySourceTags();
+		RepairPendingRows();
 	} catch (const std::exception &ex) {
 		LogError(u"Database initialization failed, feature disabled: %1"_q.arg(QString::fromUtf8(ex.what())));
 	} catch (...) {
@@ -265,6 +268,10 @@ rpl::producer<Entry> Database::newSaved() const {
 	return _newSaved.events();
 }
 
+rpl::producer<QString> Database::blockedTagsChanged() const {
+	return _blockedTagsChanged.events();
+}
+
 int64 Database::RecordSaved(Entry entry) {
 	if (!_enabled) {
 		return 0;
@@ -299,6 +306,37 @@ int64 Database::RecordSaved(Entry entry) {
 		instance()._newSaved.fire_copy(std::move(saved));
 	});
 	return row.id;
+}
+
+// WHY: pending rows are written before the file exists; without a
+// sweep, a stale marker (crash, cancelled batch) keeps an unnamed row
+// in the history window forever.
+void Database::RepairPendingRows() {
+	if (!_enabled) {
+		return;
+	}
+	const auto deadline = int64(base::unixtime::now())
+		- int64(kPendingPositionTtlSec);
+	try {
+		std::lock_guard lock(storageMutex);
+		const auto emptyName = std::string();
+		for (auto &row : storage.get_all<SavedFileRow>(
+			where(column<SavedFileRow>(&SavedFileRow::file_name)
+				== emptyName))) {
+			const auto name = QFileInfo(
+				QString::fromStdString(row.saved_path)).fileName();
+			storage.update_all(
+				set(c(&SavedFileRow::file_name) = name.toStdString()),
+				where(column<SavedFileRow>(&SavedFileRow::id) == row.id));
+		}
+		storage.remove_all<SavedFileRow>(
+			where(
+				column<SavedFileRow>(&SavedFileRow::saved_path)
+					== std::string()
+				and column<SavedFileRow>(&SavedFileRow::saved_at) < deadline));
+	} catch (const std::exception &ex) {
+		LogError(u"Failed to repair pending rows: %1"_q.arg(QString::fromUtf8(ex.what())));
+	}
 }
 
 bool Database::UpdateRowSha(int64 id, const QByteArray &sha256) {
@@ -783,7 +821,10 @@ int64 Database::ConsumePendingPosition(
 		}
 		const auto id = rows.front().id;
 		storage.update_all(
-			set(c(&SavedFileRow::saved_path) = savedPath.toStdString()),
+			set(
+				c(&SavedFileRow::saved_path) = savedPath.toStdString(),
+				c(&SavedFileRow::file_name)
+					= QFileInfo(savedPath).fileName().toStdString()),
 			where(column<SavedFileRow>(&SavedFileRow::id) == id));
 		return id;
 	} catch (const std::exception &ex) {
@@ -1035,9 +1076,9 @@ bool Database::AddBlockedTag(const QString &tag) {
 	if (!_enabled || tag.isEmpty()) {
 		return false;
 	}
+	const auto text = tag.trimmed();
 	try {
 		std::lock_guard lock(storageMutex);
-		const auto text = tag.trimmed();
 		const auto existing = storage.get_all<BlockedTagRow>(
 			where(column<BlockedTagRow>(&BlockedTagRow::tag)
 				== text.toStdString()),
@@ -1054,6 +1095,10 @@ bool Database::AddBlockedTag(const QString &tag) {
 		return false;
 	}
 	BlockedTagsCache.reset();
+	const auto changed = text;
+	crl::on_main([changed] {
+		instance()._blockedTagsChanged.fire_copy(changed);
+	});
 	return true;
 }
 
@@ -1071,6 +1116,10 @@ bool Database::RemoveBlockedTag(const QString &tag) {
 		return false;
 	}
 	BlockedTagsCache.reset();
+	const auto changed = tag;
+	crl::on_main([changed] {
+		instance()._blockedTagsChanged.fire_copy(changed);
+	});
 	return true;
 }
 

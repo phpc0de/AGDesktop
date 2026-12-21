@@ -359,6 +359,15 @@ Media *GroupedMedia::lookupSpoilerTagMedia() const {
 	if (_parts.empty() || _mode == Mode::Column) {
 		return nullptr;
 	}
+	// WHY: the caption may belong to any part, not just the first one.
+	const auto captionItem = itemForText();
+	if (captionItem) {
+		for (const auto &part : _parts) {
+			if (part.item == captionItem) {
+				return part.content.get();
+			}
+		}
+	}
 	const auto media = _parts.front().content.get();
 	if (media && _parts.front().item->isMediaSensitive()) {
 		return media;

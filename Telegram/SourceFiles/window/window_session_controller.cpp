@@ -3470,7 +3470,9 @@ void SessionController::openDocument(
 		if (OptionExternalMediaViewer.value()
 			&& !document->isTheme()
 			&& !HasSavingRestriction(item)) {
-			const auto filepath = document->filepath();
+			const auto filepath = SexCat::CanonicalOpenPath(
+				document,
+				message.id);
 			if (filepath.isEmpty()) {
 				// Q50: prove which entry fired and with what context.
 				SexCat::ReportSaveEntry(

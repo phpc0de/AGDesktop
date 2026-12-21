@@ -98,6 +98,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ayu/data/ayu_database.h"
 #include "ayu/data/messages_storage.h"
 #include "ayu/features/filters/filters_controller.h"
+#include "ayu/sexcat/sexcat_database.h"
 #include "ayu/utils/ayu_log.h"
 #include "ayu/utils/telegram_helpers.h"
 
@@ -449,6 +450,11 @@ Session::Session(not_null<Main::Session*> session)
 		for (const auto &item : refresh) {
 			requestItemViewRefresh(item);
 		}
+	}, _lifetime);
+
+	SexCat::Database::instance().blockedTagsChanged(
+	) | rpl::on_next([=](const QString &) {
+		refreshAllRenderedItems();
 	}, _lifetime);
 }
 
@@ -2350,6 +2356,26 @@ rpl::producer<not_null<const HistoryItem*>> Session::itemViewRefreshRequest() co
 	return _itemViewRefreshRequest.events();
 }
 
+// WHY: refreshing the group front rebuilds the whole album, so items
+// hidden inside a group must be skipped or each album refreshes twice.
+void Session::refreshAllRenderedItems() {
+	auto items = std::vector<not_null<const HistoryItem*>>();
+	for (const auto &[peerId, messages] : _messages) {
+		for (const auto &[msgId, item] : messages) {
+			if (item->isRegular() && item->mainView()) {
+				const auto group = groups().find(item);
+				if (group && group->items.front() != item) {
+					continue;
+				}
+				items.push_back(item);
+			}
+		}
+	}
+	for (const auto &item : items) {
+		requestItemViewRefresh(item);
+	}
+}
+
 void Session::notifyItemDataChange(not_null<HistoryItem*> item) {
 	_itemDataChanges.fire_copy(item);
 }
@@ -2876,27 +2902,16 @@ void Session::applyPinnedChats(
 	}
 	chatsList(folder)->pinned()->applyList(this, list);
 	if (!folder) {
-		// Q5: enforce local pin decisions after a server reorder.
 		const auto &settings = AyuSettings::getInstance();
-		for (const auto &peer : list) {
-			peer.match([&](const MTPDdialogPeer &data) {
-				const auto history = this->history(peerFromMTP(data.vpeer()));
-				const auto override = settings.pinOverride(
-					int64(history->peer->id.value));
-				if (override && !*override) {
-					chatsList(folder)->pinned()->setPinned(history, false);
-				}
-			}, [&](const MTPDdialogPeerFolder &) {
-			}, [&](const MTPDdialogPeerCommunity &) {
-			});
-		}
 		for (const auto &[peerId, pinned] : settings.pinOverrides()) {
 			const auto history = this->historyLoaded(PeerId(uint64(peerId)));
-			if (!history || !pinned || history->folder()) {
+			if (!history || history->folder()) {
 				continue;
 			}
-			if (!history->isPinnedDialog(FilterId())) {
+			if (pinned && !history->isPinnedDialog(FilterId())) {
 				chatsList(folder)->pinned()->addPinned(history);
+			} else if (!pinned && history->isPinnedDialog(FilterId())) {
+				chatsList(folder)->pinned()->setPinned(history, false);
 			}
 		}
 	}

@@ -85,6 +85,7 @@ struct Row {
 	bool lost = false;
 	bool hashMismatch = false;
 	bool verifying = false;
+	bool pending = false;
 };
 
 [[nodiscard]] QString RowTimeText(const Row &row) {
@@ -158,6 +159,7 @@ public:
 		auto *selectAll = new QPushButton(
 			tr::lng_sexcat_select_all(tr::now),
 			this);
+		auto *repair = new QPushButton(u"修复命名"_q, this);
 		_textExt = new QCheckBox(u"文本类 (txt/pdf/epub…)"_q, this);
 		_imageExt = new QCheckBox(u"图片类 (jpg/png/webp…)"_q, this);
 		_customExt = new QLineEdit(this);
@@ -169,6 +171,7 @@ public:
 		actions->addWidget(verify);
 		actions->addWidget(scan);
 		actions->addWidget(selectAll);
+		actions->addWidget(repair);
 		_deleteChecked = new QPushButton(this);
 		_restoreChecked = new QPushButton(this);
 		_destroyChecked = new QPushButton(this);
@@ -246,6 +249,13 @@ public:
 		});
 		connect(verify, &QPushButton::clicked, this, [=] {
 			verifySelected();
+		});
+		connect(repair, &QPushButton::clicked, this, [=] {
+			const auto repaired = SexCat::RepairAugmentedNames();
+			Ui::Toast::Show((repaired < 0)
+				? u"修复失败：数据库不可用"_q
+				: u"修复完成：改名 %1 个文件"_q.arg(repaired));
+			reload();
 		});
 		connect(scan, &QPushButton::clicked, this, [=] {
 			const auto dir = QFileDialog::getExistingDirectory(
@@ -438,7 +448,8 @@ private:
 				.sha256 = entry.sha256,
 				.savedAt = TimeId(entry.saved_at),
 			};
-			row.lost = !QFileInfo::exists(row.savedPath);
+			row.pending = row.savedPath.isEmpty();
+			row.lost = !row.pending && !QFileInfo::exists(row.savedPath);
 			rows.push_back(std::move(row));
 		}
 		for (auto &row : rows) {
@@ -779,7 +790,11 @@ private:
 			Qt::UserRole,
 			QVariant::fromValue<qulonglong>(row.id));
 		item->setText(kColTime, RowTimeText(row));
-		item->setText(kColName, row.fileName);
+		item->setText(
+			kColName,
+			row.fileName.isEmpty()
+				? tr::lng_sexcat_pending_name(tr::now)
+				: row.fileName);
 		item->setToolTip(
 			kColName,
 			row.fileName + u" ("_q + Ui::FormatSizeText(row.fileSize)
@@ -790,7 +805,11 @@ private:
 		item->setToolTip(
 			kColSource,
 			QString::number(row.srcPeerId.value));
-		item->setText(kColPath, RowPathText(row));
+		if (row.pending) {
+			item->setText(kColPath, tr::lng_sexcat_pending_download(tr::now));
+		} else {
+			item->setText(kColPath, RowPathText(row));
+		}
 		item->setToolTip(kColPath, row.savedPath);
 		item->setText(kColSha, ShaDisplayText(row.sha256));
 		item->setToolTip(kColSha, ShaFullText(row.sha256));
@@ -802,7 +821,7 @@ private:
 		auto fg = QBrush();
 		if (row.hashMismatch) {
 			fg = errorFg;
-		} else if (row.lost) {
+		} else if (row.pending || row.lost) {
 			fg = lostFg;
 		}
 		for (auto column = 0; column != kColCount; ++column) {

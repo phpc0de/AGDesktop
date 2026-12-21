@@ -694,3 +694,36 @@
 - CI（tag v7.2.9-ayu.45）3 错全在 history_view_media.cpp: `C2039 MatchedBlockedTag is not a member of SexCat` + `C3861 identifier not found`（:490,setupSpoilerTag）+ `C2593 operator = ambiguous`（:493,blocked 为错误类型的连锁）。根因：MatchedBlockedTag 声明为 Database 成员函数，调用处却写成自由函数 `SexCat::MatchedBlockedTag(...)`（history_item.cpp 同形态，MSBuild 失败后未排到该 TU 故未报）。
 - 修复（保留调用点不动，补自由函数层）：sexcat_database.h 类外加自由声明 `[[nodiscard]] QString MatchedBlockedTag(const QString &caption);`；sexcat_database.cpp 实现 = `AyuSettings::getInstance().sexcatEnabled()` 门禁 + `Database::instance().MatchedBlockedTag(caption)` 转发（include ayu_settings.h）。门禁照 data_document.cpp:140 先例：避免纯看图渲染路径给未启用 sexcat 的用户首次触发 Database::instance() 构造（sync_schema+open_forever 开库副作用）。
 - 发布 v7.2.9-ayu.46（新 tag 触发 CI；.45 tag 指向失败 commit 不复用）。
+
+## 56. R18 grill 续：QQ1/Q3/Q9/Q5/Q6 落码收尾（未提交）+ Q11 立项（转发源头频道显示）取证
+- 状态：QQ1/QQ3/Q9/QQQ5/Q6 全部落码完成、自验绿，【未提交】（HEAD 1132863ba8，工作区 12 文件 +~194/-45）；用户 m00662 明确禁止提交，等实测。Q6 注释预算整改完毕（普通注释压到 2 行）。
+- Q6（txt 另存为后再次点击还能下载）三洞定案+修复：①data_document.cpp save() 同步 accessEnable 拷贝分支（:1304-1315）拷完不 setLocation → 旧文件失效后 filepath(true) 空 → 重下载；补 setLocation+writeFileLocation。②FindRecordedForDocument/ShouldSkipDuplicateDownload/HealSkippedDuplicate/NotifyDuplicateSkipped 全链加 `FullMsgId contextId = {}` 第三参（sexcat_save_hook.h:50-53 + cpp），origin 自带 FileOriginMessage contextId（data_document.cpp save() dedup 段从 origin 提取）穿进去重门，PendingMap 降级兜底——重启后仍能命中已记录行。③NotifyDuplicateSkipped heal 命中且 location 失效时 setLocation(healed)+持久化+requestDocumentViewRepaint——skip 后下次点击=打开已存副本。全库无遗漏调用点。
+- Q11（m01701）/grill 立项："显示 转发信息的源头信息频道"——语义待对齐，纯取证阶段，不动应用代码。
+- Q11 取证（已核实）：
+  - 组件：HistoryMessageForwarded（history_item_components.h:203）字段 originalSender/originalHiddenSenderInfo/originalDate/originalId/savedFromPeer/savedFromMsgId/savedFromSender/imported/story；forwardOfForward()=savedFromSender||savedFromHiddenSenderInfo。
+  - 显示判定：Message::displayForwardedFrom（history_view_message.cpp）——story 恒 true；showForwardsFromSender（history_item.cpp:3964，peer isSelf/isRepliesChat/isVerifyCodes/imported）时只对"转发的转发"显示 savedFromSender bar；普通聊天有 forward bar 前提 media 未 dropForwardedInfo（MediaFile:1419 仅 webpage/round？待核）；讨论组 originalSender==discussion sender 时隐藏。
+  - 生成：HistoryItem 转发 ctor（history_item.cpp:680+）dropForwardInfo = fields.ignoreForwardFrom || original->computeDropForwardedInfo()；computeDropForwardedInfo（:3914）= media->dropForwardedInfo() || (转发到 Saved Messages 且无既有 Forwarded 且非 forceForwardedInfo)——即存自己收藏夹必丢源头。drop 时 config.originalDate/originalSenderId/originalId/originalPostAuthor 全不填。
+  - AyuGram 侧：AyuForward 引擎（ayu_forward.cpp）isAyuForwardNeeded=isDeleted||isAyuNoForwards||ttl → 走"下载-重传"（api sendMessage），源头信息按设计丢失；否则 AyuSync::forwardMessagesSync（正常 forwardMessage，源头保留）。experimentalForward 开关控制部分路径。
+  - 其他链路：draft_options.cpp:300 ignoreForwardFrom=dropNames（编辑草稿去名选项）；hiddenForwarded 本版无此概念（grep 无）。
+- ADR 无新增（Q11 未定案）。open objectives：①QQ1/Q3/Q9/Q5/Q6 实测验证清单待用户回报；②禁提交规则持续有效；③Q11 语义对齐中。
+
+## 57. R18 grill Q11：语义收敛（无灰条伪装转发 + 只自己看 + 跳转源频道）——待方案裁决
+- 用户裁决链（m01801/m01806）：Q11 场景 = "别人转发的，100%不是原创的"（收到的伪装转发消息，无 Forwarded 灰条）；显示形态 = "可以直接跳转到源频道那种"；可见性 = 只自己看。用户追问"理论上别人也是转发的，没有重新上传应该能拿到 id 之类才对？"
+- 取证补强（本轮核实）：①服务器下发链完整——MTPDmessageFwdHeader → HistoryItem::FillForwardedInfo（history_item.cpp:290-317）解析 originalId/originalSenderId/savedFromPeer/savedFromMsgId/savedFromSender 等，createComponents（:5559-5565）与 updateForwardedInfo（:2840）都走它；data_session.cpp:6277 Session::fillForwardedInfo 亦有内存修复路径。②跳转基建现成——history_view_message.cpp:6269-6345 FastShare click handler 内 showPeerHistory(savedFromPeer, Forward, savedFromMsgId) + requestMessageData 兜底拉取。③dropForwardedInfo 全量核对：Media 基类 false、MediaFile false、MediaGame true、MediaStory true（data_media_types.cpp:761/1419/2173/3039）——普通文件转发不丢 forward info。
+- 核心矛盾（定案）：用户收到"无灰条"消息 = 消息里**没有** fwd_from（服务端视角就是原创消息）。两种成因：a) 中间人用伪装转发（下载重传）→ 服务器真不知道源头；b) 官方转发但 noforwards 源 → 服务器刻意不给。两种都非"客户端丢了 id"——**本地无中生有不可能，id 不在消息里**。
+- 用户"理论上能拿到 id"的回答：只有当中间人走官方 forwardMessage（服务器记 saved_from）时才有 id；伪装转发（AyuForward 引擎、下载重传）服务器收到的是全新消息，无 fwd_from。若上游同样用伪装客户端转发，则全链无源头。
+- 待裁决方案（下一步 grill 提问）：A) 有 fwd_from 的消息加强跳转（现成基建，改灰条链接语义）；B) 无 fwd_from 时 sexcat 指纹反查（文件 sha 已入库时反查最早 source 记录 → 显示"疑似源自"）；C) 混合 A+B。风险：B 的命中依赖库里有同内容记录且记录带 source 频道。
+
+## 58. R18 grill Q7/Q8 修复：自动重命名产生 227/228 字符悬崖名 → 打不开
+- 用户 m01822/m01825 报：txt 与视频自动重命名后打不开；异常名结构 = 双重增强（`stem - blob1 - tags - blob2 - tags2.ext`，blob1 截于 "please con"、blob2 截于 "custome"）；同结构 227 字符名全可开、228 全打不开（CANDY/LONG 228 可开=更短目录）。
+- 根因链（python 精确重建，两轮增强预算反推吻合）：
+  1. 另存为对话框链 BuildCaptionedNameFor(limit=kMaxDialogTitleNameLength=120) 先烤出 `stem - blob1(截) - tags`；
+  2. 下载完成链 MaybeAugmentedSavePath(limit=NameLimitForDir=259-31-1=227) 把上一轮输出当 stem，再拼 `blob2(截) - tags2` → 228；
+  3. `kMaxWinPath=260` off-by-one（MAX_PATH 含结尾 NUL，可用路径 259）：dir(31)+\+227=259 恰好能开，+1=260 死。
+  4. UniqueAugmentedTarget 的 ` (2)` 后缀完全无预算检查（"珠泪 (2).txt" 217+5 超限）。
+- 修复（sexcat_save_hook.cpp 全部，+~46 行）：
+  1. `kMaxWinPath` 260→259（+1 行 WHY）。
+  2. BuildAugmentedName 幂等段清洗：stem 按 `" - "` split 后删除「是 parts.title 前缀且更短的段」（truncatedBlob）与「全部 token 是已知 #tags 的段」（staleTags，新增 SegmentIsKnownTags helper，删除了旧的"下一段也是 tags"配对条件——CANDY 案例旧 tags 段后随是 blob 不是 tags）；全删空时保留首段（WHY 1 行：stem 本身可能是 title 前缀）。
+  3. UniqueAugmentedTarget：` (N)` 后缀计入预算，stem 按 `kMaxWinPath - dir.size() - 1 - suffix - ext` 预算 LeftAtCodePoint 裁剪（WHY 1 行）。
+- 自验：python 13 项断言（259/双段清洗/空回退/unique 预算/CR=0/无BOM + 183/TXT/CANDY 三案例模拟）；TXT/CANDY 两例 FAIL 为脚手架数据喂错（代码行为正确）。git diff（全量 QQ1+3/9+5+6+7/8）= 13 files +264/-51。
+- Q10（未修文件收尾 + Q9 空名行治理）与"播放器里命名不一致"待讨论，用户说收尾要讨论。

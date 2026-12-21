@@ -319,8 +319,10 @@ public:
 		_loadMore = new QPushButton(u"Load more"_q, this);
 		_loadMore->setVisible(false);
 		_reload = new QPushButton(u"Reload"_q, this);
+		_blocked = new QPushButton(u"Blacklist"_q, this);
 		top->addWidget(_back);
 		top->addStretch(1);
+		top->addWidget(_blocked);
 		top->addWidget(_loadMore);
 		top->addWidget(_reload);
 		root->addLayout(top);
@@ -339,6 +341,9 @@ public:
 		});
 		connect(_reload, &QPushButton::clicked, this, [=] {
 			reload();
+		});
+		connect(_blocked, &QPushButton::clicked, this, [=] {
+			showBlockedTagsMenu(_blocked->pos());
 		});
 		connect(_loadMore, &QPushButton::clicked, this, [=] {
 			appendFilesPage();
@@ -507,6 +512,7 @@ private:
 	void showBlockedTagsMenu(const QPoint &pos) {
 		const auto blocked = SexCat::Database::instance().BlockedTags();
 		if (blocked.isEmpty()) {
+			::Ui::Toast::Show(u"No blacklisted tags"_q);
 			return;
 		}
 		auto menu = new QMenu(this);
@@ -517,7 +523,7 @@ private:
 				unblockTag(tag);
 			});
 		}
-		menu->popup(_sources->viewport()->mapToGlobal(pos));
+		menu->popup(mapToGlobal(pos));
 	}
 
 	void blockTag(const QString &tag) {
@@ -673,6 +679,7 @@ private:
 	QPushButton *_back = nullptr;
 	QPushButton *_loadMore = nullptr;
 	QPushButton *_reload = nullptr;
+	QPushButton *_blocked = nullptr;
 	QStackedWidget *_stack = nullptr;
 	QTreeWidget *_sources = nullptr;
 	QTreeWidget *_files = nullptr;

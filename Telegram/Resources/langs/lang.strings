@@ -9280,4 +9280,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_sexcat_col_sha" = "SHA-256";
 "lng_sexcat_copy_sha" = "Copy SHA-256";
 "lng_sexcat_select_all" = "Select all";
+"lng_sexcat_pending_download" = "Downloading...";
+"lng_sexcat_pending_name" = "Pending name...";
 "lng_ayu_checkpoint_saved" = "Checkpoint saved";

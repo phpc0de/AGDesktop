@@ -115,14 +115,17 @@ public:
 
 	[[nodiscard]] bool Enabled() const;
 	[[nodiscard]] rpl::producer<Entry> newSaved() const;
+	[[nodiscard]] rpl::producer<QString> blockedTagsChanged() const;
 
 private:
 	Database();
 	~Database();
 
 	void BackfillLegacySourceTags();
+	void RepairPendingRows();
 
 	rpl::event_stream<Entry> _newSaved;
+	rpl::event_stream<QString> _blockedTagsChanged;
 	bool _enabled = false;
 
 };

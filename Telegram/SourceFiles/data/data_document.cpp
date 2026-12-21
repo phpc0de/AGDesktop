@@ -128,12 +128,13 @@ std::set<std::pair<DocumentId, QString>> &SexCatSkipLookups() {
 
 [[nodiscard]] bool SexCatShouldSkipDuplicate(
 		not_null<DocumentData*> document,
-		const QString &toFile) {
+		const QString &toFile,
+		FullMsgId contextId = {}) {
 	const auto key = std::pair(document->id, toFile);
 	if (SexCatSkipLookups().contains(key)) {
 		return false;
 	}
-	if (SexCat::ShouldSkipDuplicateDownload(document, toFile)) {
+	if (SexCat::ShouldSkipDuplicateDownload(document, toFile, contextId)) {
 		return true;
 	}
 	if (AyuSettings::getInstance().sexcatEnabled()
@@ -1307,6 +1308,11 @@ void DocumentData::save(
 					QFile(alreadyName).copy(toFile);
 				}
 				l.accessDisable();
+				// Q6: re-point the copy, or a stale old file re-downloads.
+				setLocation(Core::FileLocation(toFile));
+				session().local().writeFileLocation(
+					mediaKey(),
+					Core::FileLocation(toFile));
 			}
 			SexCatForgetSkipLookup(id, toFile);
 			SexCat::NotifyDocumentSaved(toFile, this);
@@ -1328,8 +1334,11 @@ void DocumentData::save(
 	} else {
 		status = FileReady;
 		// Sexcat dedup: re-download would only duplicate library content.
+		const auto contextId = v::is<Data::FileOriginMessage>(origin.data)
+			? v::get<FullMsgId>(origin.data)
+			: FullMsgId();
 		if (!toFile.isEmpty()
-			&& SexCatShouldSkipDuplicate(this, toFile)) {
+			&& SexCatShouldSkipDuplicate(this, toFile, contextId)) {
 			if (QFileInfo::exists(toFile)) {
 				setLocation(Core::FileLocation(toFile));
 				session().local().writeFileLocation(
@@ -1337,7 +1346,7 @@ void DocumentData::save(
 					Core::FileLocation(toFile));
 				owner().requestDocumentViewRepaint(this);
 			}
-			SexCat::NotifyDuplicateSkipped(toFile, this);
+			SexCat::NotifyDuplicateSkipped(toFile, this, contextId);
 			return;
 		}
 		auto reader = owner().streaming().sharedReader(this, origin, true);
