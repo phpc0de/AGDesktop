@@ -727,3 +727,10 @@
   3. UniqueAugmentedTarget：` (N)` 后缀计入预算，stem 按 `kMaxWinPath - dir.size() - 1 - suffix - ext` 预算 LeftAtCodePoint 裁剪（WHY 1 行）。
 - 自验：python 13 项断言（259/双段清洗/空回退/unique 预算/CR=0/无BOM + 183/TXT/CANDY 三案例模拟）；TXT/CANDY 两例 FAIL 为脚手架数据喂错（代码行为正确）。git diff（全量 QQ1+3/9+5+6+7/8）= 13 files +264/-51。
 - Q10（未修文件收尾 + Q9 空名行治理）与"播放器里命名不一致"待讨论，用户说收尾要讨论。
+
+## 59. .49 相册模糊修复引入的打开聊天崩溃（.50）
+- 用户实测 .49：打开聊天框即崩；日志止于若干 RPC 错误后 `Assertion Failed! "ptr_ != nullptr" pointers:110`（gsl/pointers:110 = not_null 构造断言）。
+- 根因（确定性）：.49 的 `GroupedMedia::lookupSpoilerTagMedia()` caption 分支无条件返回 caption 所在 part 的媒体；但 Photo/Gif 的 `_spoiler` 只在 `spoiler || realParent->isMediaSensitive()` 时构造。普通有 caption 的相册：`draw()` 调 `tagged->drawSpoilerTag(...)` → `Media::drawSpoilerTag(not_null<MediaSpoiler*>, ...)`；`textState()` 调 `tagged->spoilerTagLink()` → `Media::spoilerTagLink(not_null<MediaSpoiler*>, ...)`，两处都把 nullptr `_spoiler.get()` 传给 not_null → 断言崩溃。
+- 修复（3 文件 +14/-3）：①`lookupSpoilerTagMedia()` caption 分支只在 `part.item->isMediaSensitive()` 时返回该 part，否则回落到原首项判定（敏感或 extendedMediaPreview）；②`Photo::drawSpoilerTag` / `Gif::drawSpoilerTag` 入口 `if (!_spoiler) return;`；③`Photo::spoilerTagLink` / `Gif::spoilerTagLink` 在 `_spoiler` 为空时返回 nullptr（兜住黑名单标签运行期变敏感、旧媒体 `_spoiler` 尚未重建的窗口）。
+- 验证：git diff --check 通过；按 AGENTS.md 不构建。
+- 待用户实测 .50。

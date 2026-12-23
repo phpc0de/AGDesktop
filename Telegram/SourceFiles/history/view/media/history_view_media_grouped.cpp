@@ -363,7 +363,8 @@ Media *GroupedMedia::lookupSpoilerTagMedia() const {
 	const auto captionItem = itemForText();
 	if (captionItem) {
 		for (const auto &part : _parts) {
-			if (part.item == captionItem) {
+			if (part.item == captionItem
+				&& part.item->isMediaSensitive()) {
 				return part.content.get();
 			}
 		}

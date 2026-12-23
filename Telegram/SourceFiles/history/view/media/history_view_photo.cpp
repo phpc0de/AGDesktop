@@ -535,6 +535,9 @@ void Photo::drawSpoilerTag(
 		QRect rthumb,
 		const PaintContext &context,
 		Fn<QImage()> generateBackground) const {
+	if (!_spoiler) {
+		return;
+	}
 	Media::drawSpoilerTag(
 		p,
 		_spoiler.get(),
@@ -775,7 +778,9 @@ QRect Photo::enlargeRect() const {
 }
 
 ClickHandlerPtr Photo::spoilerTagLink() const {
-	return Media::spoilerTagLink(_spoiler.get(), _spoilerTag);
+	return _spoiler
+		? Media::spoilerTagLink(_spoiler.get(), _spoilerTag)
+		: nullptr;
 }
 
 QImage Photo::spoilerTagBackground() const {

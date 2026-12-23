@@ -1234,6 +1234,9 @@ void Gif::drawSpoilerTag(
 		QRect rthumb,
 		const PaintContext &context,
 		Fn<QImage()> generateBackground) const {
+	if (!_spoiler) {
+		return;
+	}
 	Media::drawSpoilerTag(
 		p,
 		_spoiler.get(),
@@ -1244,7 +1247,9 @@ void Gif::drawSpoilerTag(
 }
 
 ClickHandlerPtr Gif::spoilerTagLink() const {
-	return Media::spoilerTagLink(_spoiler.get(), _spoilerTag);
+	return _spoiler
+		? Media::spoilerTagLink(_spoiler.get(), _spoilerTag)
+		: nullptr;
 }
 
 QImage Gif::spoilerTagBackground() const {
