@@ -552,9 +552,16 @@ void AddDownloadAlbumAction(
 	if (docs.empty() && photos.empty()) {
 		return;
 	}
-	// WHY: the folder save is the only album entry that carries photos
-	// and videos together; the videos-only split dropped mixed-album
-	// photos from it and was rescinded by the user.
+	// WHY: the album keeps all three entry points the user relies on:
+	// quick all, quick videos-only, and all into the chosen folder.
+	AddAction(
+		menu,
+		window,
+		docs,
+		photos,
+		[] {},
+		tr::ayu_DownloadAlbumAll(tr::now),
+		&st::menuIconDownload);
 	if (!docs.empty()) {
 		AddAction(
 			menu,
@@ -562,7 +569,7 @@ void AddDownloadAlbumAction(
 			docs,
 			{},
 			[] {},
-			tr::ayu_DownloadAlbumAll(tr::now),
+			tr::ayu_DownloadAlbumVideos(tr::now),
 			&st::menuIconDownload);
 	}
 	AddAction(

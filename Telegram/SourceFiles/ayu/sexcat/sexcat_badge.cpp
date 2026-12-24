@@ -78,6 +78,11 @@ std::unordered_set<BadgeKey, BadgeKeyHash> &Pending() {
 	return result;
 }
 
+std::unordered_map<BadgeKey, Fn<void()>, BadgeKeyHash> &Refreshers() {
+	static std::unordered_map<BadgeKey, Fn<void()>, BadgeKeyHash> result;
+	return result;
+}
+
 std::optional<BadgeKey> &Hovered() {
 	static std::optional<BadgeKey> result;
 	return result;
@@ -98,6 +103,7 @@ void TrimCache() {
 	auto &list = Cache();
 	auto &index = CacheIndex();
 	while (int(list.size()) > kBadgeCacheSize) {
+		Refreshers().erase(list.back().first);
 		index.erase(list.back().first);
 		list.pop_back();
 	}
@@ -147,6 +153,9 @@ void EnsureSubscribed() {
 	subscribed = true;
 	Database::instance().newSaved(
 	) | rpl::on_next([=](const Entry &record) {
+		if (record.saved_path.isEmpty()) {
+			return;
+		}
 		const auto key = BadgeKey{
 			uint64(record.src_peer_id),
 			record.src_msg_id,
@@ -156,6 +165,13 @@ void EnsureSubscribed() {
 			PeerId(uint64(record.src_peer_id)),
 			MsgId(record.src_msg_id),
 			BadgeEntry{ true, record.saved_path });
+		const auto it = Refreshers().find(key);
+		if (it != Refreshers().end()) {
+			const auto refresh = it->second;
+			if (refresh) {
+				refresh();
+			}
+		}
 	}, lifetime);
 }
 
@@ -262,6 +278,10 @@ void PaintBadge(
 		Fn<void()> refresh) {
 	if (!FeatureEnabled()) {
 		return;
+	}
+	const auto key = MakeKey(peerId, msgId);
+	if (refresh) {
+		Refreshers()[key] = refresh;
 	}
 	if (!ShouldShowBadge(peerId, msgId)) {
 		Query(peerId, msgId, Lifetime(), std::move(refresh));

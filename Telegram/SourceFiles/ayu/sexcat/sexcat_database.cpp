@@ -826,6 +826,17 @@ int64 Database::ConsumePendingPosition(
 				c(&SavedFileRow::file_name)
 					= QFileInfo(savedPath).fileName().toStdString()),
 			where(column<SavedFileRow>(&SavedFileRow::id) == id));
+		try {
+			auto updated = storage.get_all<SavedFileRow>(
+				where(column<SavedFileRow>(&SavedFileRow::id) == id));
+			if (!updated.empty()) {
+				auto consumed = EntryFromRow(std::move(updated.front()));
+				crl::on_main([consumed = std::move(consumed)]() mutable {
+					instance()._newSaved.fire_copy(std::move(consumed));
+				});
+			}
+		} catch (...) {
+		}
 		return id;
 	} catch (const std::exception &ex) {
 		LogError(u"Failed to consume pending position: %1"_q.arg(QString::fromUtf8(ex.what())));
