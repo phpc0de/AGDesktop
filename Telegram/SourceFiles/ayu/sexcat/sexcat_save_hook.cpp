@@ -47,6 +47,9 @@
 #include <QMenu>
 #include <QRegularExpression>
 #include <algorithm>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif // Q_OS_WIN
 #include <map>
 #include <optional>
 #include <set>
@@ -884,6 +887,231 @@ constexpr auto kMaxWinPath = 259;
 	return (result == original) ? QString() : result;
 }
 
+[[nodiscard]] QString BuildLegacyRebuildName(
+		const QString &original,
+		const NameParts &parts,
+		int limit,
+		bool withPart) {
+	const auto dot = original.lastIndexOf(u'.');
+	auto rest = CleanSaveNameText((dot > 0) ? original.left(dot) : original);
+	auto ext = (dot > 0) ? original.mid(dot) : QString();
+	if (!ext.isEmpty()) {
+		const auto content = CleanSaveNameText(ext.mid(1));
+		ext = content.isEmpty() ? QString() : u'.' + content;
+	}
+	if (rest.isEmpty()) {
+		return {};
+	}
+	auto peeled = QStringList();
+	auto spillTokens = QStringList();
+	auto tokens = rest.split(u' ', Qt::SkipEmptyParts);
+	while (!tokens.isEmpty()
+		&& tokens.front().startsWith(u'#')
+		&& tokens.front().size() <= kMaxSowTagLength) {
+		const auto token = tokens.takeFirst();
+		peeled.push_back(token.mid(1));
+		spillTokens.push_back(token);
+	}
+	if (peeled.isEmpty()) {
+		return {};
+	}
+	auto spill = QStringList();
+	auto rawTags = QStringList();
+	if (parts.tags.isEmpty()) {
+		if (int(peeled.size()) > kMaxNameTags) {
+			spill = spillTokens.mid(kMaxNameTags);
+			peeled = peeled.mid(0, kMaxNameTags);
+		}
+		rawTags = peeled;
+	} else {
+		spill = spillTokens;
+		rawTags = parts.tags;
+	}
+	rest = tokens.join(u' ');
+	if (rest.isEmpty()) {
+		return {};
+	}
+	if (!spill.isEmpty()) {
+		rest += u' ' + spill.join(u' ');
+	}
+	if (withPart && parts.partCount > 1) {
+		const auto marker = u" part%1"_q.arg(parts.partIndex + 1);
+		if (!rest.endsWith(marker)) {
+			rest += marker;
+		}
+	}
+	if (IsReservedWindowsName(rest)) {
+		rest = u"_"_q + rest;
+	}
+	auto tags = QStringList();
+	for (const auto &tag : rawTags.mid(0, kMaxNameTags)) {
+		tags.push_back(u"#%1"_q.arg(tag));
+	}
+	const auto assembled = [&](const QString &blob, int tagCount) {
+		auto segments = QStringList{ rest };
+		if (!blob.isEmpty()) {
+			segments.push_back(blob);
+		}
+		if (tagCount > 0) {
+			segments.push_back(tags.mid(0, tagCount).join(u' '));
+		}
+		return segments.join(u" - "_q) + ext;
+	};
+	auto tagCount = int(tags.size());
+	while (tagCount > 0
+		&& assembled(QString(), tagCount).size() > limit) {
+		--tagCount;
+	}
+	auto fixed = assembled(QString(), tagCount);
+	if (fixed.size() > limit) {
+		const auto keep = limit - ext.size() - 1;
+		if (keep < 4) {
+			return {};
+		}
+		rest = LeftAtCodePoint(rest, keep).trimmed();
+		fixed = assembled(QString(), tagCount);
+	}
+	auto blob = parts.title;
+	if (!blob.isEmpty()) {
+		const auto budget = limit - fixed.size() - int(u" - "_q.size());
+		blob = (budget >= 2) ? LeftAtCodePoint(blob, budget) : QString();
+		while (!blob.isEmpty()
+			&& (blob.endsWith(u' ')
+				|| blob.endsWith(u'-')
+				|| blob.endsWith(u'.'))) {
+			blob.chop(1);
+		}
+		while (!blob.isEmpty()
+			&& (blob.startsWith(u' ')
+				|| blob.startsWith(u'-')
+				|| blob.startsWith(u'.'))) {
+			blob.remove(0, 1);
+		}
+	}
+	const auto result = assembled(blob, tagCount);
+	return (result == original) ? QString() : result;
+}
+
+[[nodiscard]] QString CleanRepairName(const QString &raw, int limit) {
+	auto name = CleanSaveNameText(SqueezeSpaces(raw));
+	if (name.isEmpty()) {
+		return {};
+	}
+	const auto dot = name.lastIndexOf(u'.');
+	auto stem = (dot > 0) ? name.left(dot) : name;
+	auto ext = (dot > 0) ? name.mid(dot) : QString();
+	if (IsReservedWindowsName(stem)) {
+		stem = u"_"_q + stem;
+	}
+	if (stem.size() + ext.size() > limit) {
+		const auto keep = limit - int(ext.size());
+		if (keep < 4) {
+			return {};
+		}
+		stem = LeftAtCodePoint(stem, keep).trimmed();
+		while (!stem.isEmpty()
+			&& (stem.endsWith(u' ') || stem.endsWith(u'.'))) {
+			stem.chop(1);
+		}
+	}
+	return stem.isEmpty() ? QString() : stem + ext;
+}
+
+[[nodiscard]] QString ExtendedPathForm(const QString &path) {
+	const auto native = QDir::toNativeSeparators(
+		QFileInfo(path).absoluteFilePath());
+	if (native.startsWith(u"\\\\?\\"_q)) {
+		return native;
+	}
+	if (native.startsWith(u"\\\\"_q)) {
+		return u"\\\\?\\UNC\\"_q + native.mid(2);
+	}
+	return u"\\\\?\\"_q + native;
+}
+
+[[nodiscard]] bool RenameSavePath(const QString &from, const QString &to) {
+	if (QFile::rename(from, to)) {
+		return true;
+	}
+#ifdef Q_OS_WIN
+	// WHY: legacy names over MAX_PATH or with lone surrogates only move through the NT namespace.
+	return MoveFileExW(
+		reinterpret_cast<const wchar_t*>(ExtendedPathForm(from).utf16()),
+		reinterpret_cast<const wchar_t*>(ExtendedPathForm(to).utf16()),
+		0) != FALSE;
+#else // Q_OS_WIN
+	return false;
+#endif // Q_OS_WIN
+}
+
+[[nodiscard]] bool SavePathExists(const QString &path) {
+	if (QFileInfo::exists(path)) {
+		return true;
+	}
+#ifdef Q_OS_WIN
+	return GetFileAttributesW(
+		reinterpret_cast<const wchar_t*>(ExtendedPathForm(path).utf16())
+	) != INVALID_FILE_ATTRIBUTES;
+#else // Q_OS_WIN
+	return false;
+#endif // Q_OS_WIN
+}
+
+[[nodiscard]] bool SavePathIsFile(const QString &path) {
+	const auto info = QFileInfo(path);
+	if (info.exists()) {
+		return info.isFile();
+	}
+#ifdef Q_OS_WIN
+	const auto attributes = GetFileAttributesW(
+		reinterpret_cast<const wchar_t*>(ExtendedPathForm(path).utf16()));
+	return attributes != INVALID_FILE_ATTRIBUTES
+		&& !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+#else // Q_OS_WIN
+	return false;
+#endif // Q_OS_WIN
+}
+
+[[nodiscard]] bool PathIsUnaddressable(const QString &path) {
+	for (auto i = 0; i < path.size(); ++i) {
+		const auto ch = path.at(i);
+		if (ch.isHighSurrogate()) {
+			if (i + 1 >= path.size() || !path.at(i + 1).isLowSurrogate()) {
+				return true;
+			}
+			++i;
+		} else if (ch.isLowSurrogate()) {
+			return true;
+		}
+	}
+	const auto name = QFileInfo(path).fileName();
+	return path.size() > kMaxWinPath - 1
+		|| name.endsWith(u' ')
+		|| name.endsWith(u'.')
+		|| IsReservedWindowsName(name);
+}
+
+[[nodiscard]] QString UniqueRepairTarget(
+		const QFileInfo &info,
+		const QString &candidate) {
+	const auto dir = info.dir();
+	const auto dot = candidate.lastIndexOf(u'.');
+	auto stem = (dot > 0) ? candidate.left(dot) : candidate;
+	const auto ext = (dot > 0) ? candidate.mid(dot) : QString();
+	auto target = dir.filePath(candidate);
+	const auto room = kMaxWinPath - dir.path().size() - 1;
+	for (auto i = 2; SavePathExists(target) && i < kAugmentedNameTries; ++i) {
+		const auto suffix = u" (%1)"_q.arg(i);
+		const auto stemRoom = room - suffix.size() - ext.size();
+		if (stemRoom < 1) {
+			break;
+		}
+		stem = LeftAtCodePoint(stem, stemRoom).trimmed();
+		target = dir.filePath(stem + suffix + ext);
+	}
+	return target;
+}
+
 [[nodiscard]] QString UniqueAugmentedTarget(
 		const QFileInfo &info,
 		const QString &candidate) {
@@ -1608,10 +1836,23 @@ void AddSowTagMenuActions(
 	AddRetroTagMenuActions(menu, item);
 }
 
-int RepairAugmentedNames() {
+RepairResult RepairAugmentedNames(const std::vector<int64> &ids) {
 	constexpr auto kRepairScanLimit = 20000;
+	auto result = RepairResult();
 	if (!Enabled() || !Database::instance().Enabled()) {
-		return -1;
+		result.available = false;
+		return result;
+	}
+	auto entries = Database::instance().Recent(kRepairScanLimit, {});
+	if (!ids.empty()) {
+		const auto wanted = std::set<int64>(ids.begin(), ids.end());
+		auto selected = std::vector<Entry>();
+		for (auto &entry : entries) {
+			if (wanted.contains(entry.id)) {
+				selected.push_back(std::move(entry));
+			}
+		}
+		entries = std::move(selected);
 	}
 	const auto liveItem = [](int64 peerId, int64 msgId) -> HistoryItem* {
 		for (const auto &account : Core::App().domain().orderedAccounts()) {
@@ -1622,44 +1863,110 @@ int RepairAugmentedNames() {
 			const auto item = session->data().message(
 				PeerId(uint64(peerId)),
 				MsgId(msgId));
-			if (item) {
+			if (item && item->isRegular()) {
 				return item;
 			}
 		}
 		return nullptr;
 	};
-	auto repaired = 0;
-	const auto rows = Database::instance().Recent(kRepairScanLimit, {});
-	for (const auto &entry : rows) {
+	for (const auto &entry : entries) {
 		const auto path = entry.saved_path;
+		if (path.isEmpty()) {
+			++result.unchanged;
+			continue;
+		}
+		if (!SavePathExists(path) || !SavePathIsFile(path)) {
+			++result.missing;
+			if (!ids.empty()) {
+				LogFailure(u"repair skipped, missing: "_q + path);
+			}
+			continue;
+		}
 		const auto info = QFileInfo(path);
-		if (path.isEmpty() || !info.exists() || !info.isFile()) {
-			continue;
-		}
+		const auto currentName = info.fileName();
+		const auto legacy = currentName.startsWith(u'#');
+		const auto broken = PathIsUnaddressable(path)
+			|| CleanSaveNameText(SqueezeSpaces(currentName)) != currentName;
+		const auto limit = NameLimitForDir(info.dir().path());
 		const auto item = liveItem(entry.src_peer_id, entry.src_msg_id);
-		if (!item || !item->isRegular()) {
+		const auto parts = item ? AugmentNameParts(item) : NameParts{};
+		auto candidate = QString();
+		auto branch = QString();
+		const auto document = (item && item->media())
+			? item->media()->document()
+			: nullptr;
+		if (document
+			&& !document->filename().isEmpty()
+			&& (entry.file_size <= 0
+				|| uint64(document->size) == uint64(entry.file_size))) {
+			candidate = BuildAugmentedName(
+				document->filename(),
+				parts,
+				limit,
+				true);
+			if (!candidate.isEmpty()) {
+				branch = u"doc"_q;
+			}
+		}
+		if (candidate.isEmpty() && legacy) {
+			candidate = BuildLegacyRebuildName(
+				currentName,
+				parts,
+				limit,
+				true);
+			if (!candidate.isEmpty()) {
+				branch = u"legacy"_q;
+			}
+		}
+		if (broken && (candidate.isEmpty() || candidate == currentName)) {
+			const auto cleaned = CleanRepairName(currentName, limit);
+			if (!cleaned.isEmpty() && cleaned != currentName) {
+				candidate = cleaned;
+				branch = u"clean"_q;
+			}
+		}
+		if (candidate.isEmpty()
+			|| candidate == currentName
+			|| (candidate.startsWith(u'#') && !broken)) {
+			++result.unchanged;
 			continue;
 		}
-		const auto candidate = BuildAugmentedName(
-			info.fileName(),
-			AugmentNameParts(item),
-			NameLimitForDir(info.dir().path()),
-			true);
-		if (candidate.isEmpty()) {
-			continue;
-		}
-		const auto target = UniqueAugmentedTarget(info, candidate);
+		const auto target = UniqueRepairTarget(info, candidate);
 		if (target.isEmpty() || target == path) {
+			++result.unchanged;
 			continue;
 		}
-		if (!QFile::rename(path, target)) {
+		if (!RenameSavePath(path, target)) {
 			LogFailure(u"repair rename failed: %1 -> %2"_q.arg(path, target));
+			++result.failed;
 			continue;
 		}
-		Database::instance().Relink(entry.id, target);
-		++repaired;
+		if (!Database::instance().Relink(entry.id, target)) {
+			const auto rolledBack = RenameSavePath(target, path);
+			LogFailure(u"repair relink failed: %1 (rollback %2)"_q.arg(
+				path,
+				rolledBack ? u"ok"_q : u"failed"_q));
+			++result.failed;
+			continue;
+		}
+		const auto oldSidecar = path + u".sexcat.json"_q;
+		const auto newSidecar = target + u".sexcat.json"_q;
+		if (SavePathExists(oldSidecar)
+			&& !SavePathExists(newSidecar)
+			&& !RenameSavePath(oldSidecar, newSidecar)) {
+			LogFailure(u"repair sidecar failed: "_q + oldSidecar);
+		}
+		if (entry.sha256.size() == 32 && !SavePathExists(newSidecar)) {
+			HashStore::WriteAds(
+				target,
+				entry.sha256,
+				PeerId(uint64(entry.src_peer_id)),
+				MsgId(entry.src_msg_id));
+		}
+		LogFailure(u"repair: %1 -> %2 (%3)"_q.arg(path, target, branch));
+		++result.repaired;
 	}
-	return repaired;
+	return result;
 }
 
 } // namespace SexCat

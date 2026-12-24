@@ -14,6 +14,8 @@
 #include <QString>
 #include <QStringList>
 
+#include <vector>
+
 class DocumentData;
 class PhotoData;
 class HistoryItem;
@@ -123,7 +125,16 @@ void AddSowTagMenuActions(
 	const QString &selectedText,
 	const ClickHandlerPtr &link = {});
 
-[[nodiscard]] int RepairAugmentedNames();
+struct RepairResult {
+	bool available = true;
+	int repaired = 0;
+	int missing = 0;
+	int failed = 0;
+	int unchanged = 0;
+};
+
+[[nodiscard]] RepairResult RepairAugmentedNames(
+	const std::vector<int64> &ids = {});
 
 } // namespace SexCat
 

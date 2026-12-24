@@ -320,7 +320,11 @@ public:
 		_loadMore->setVisible(false);
 		_reload = new QPushButton(u"Reload"_q, this);
 		_blocked = new QPushButton(u"Blacklist"_q, this);
+		_removeBlocked = new QPushButton(u"Remove selected"_q, this);
+		_removeBlocked->setVisible(false);
+		_removeBlocked->setEnabled(false);
 		top->addWidget(_back);
+		top->addWidget(_removeBlocked);
 		top->addStretch(1);
 		top->addWidget(_blocked);
 		top->addWidget(_loadMore);
@@ -334,6 +338,9 @@ public:
 		_files = MakeFileTree();
 		_files->setContextMenuPolicy(Qt::CustomContextMenu);
 		_stack->addWidget(_files);
+		_blockedTags = MakeBlockedTree();
+		_blockedTags->setContextMenuPolicy(Qt::CustomContextMenu);
+		_stack->addWidget(_blockedTags);
 		root->addWidget(_stack, 1);
 
 		connect(this, &QObject::destroyed, [] {
@@ -343,7 +350,10 @@ public:
 			reload();
 		});
 		connect(_blocked, &QPushButton::clicked, this, [=] {
-			showBlockedTagsMenu(_blocked->pos());
+			showBlockedTags();
+		});
+		connect(_removeBlocked, &QPushButton::clicked, this, [=] {
+			removeSelectedBlockedTags();
 		});
 		connect(_loadMore, &QPushButton::clicked, this, [=] {
 			appendFilesPage();
@@ -358,6 +368,16 @@ public:
 				const QPoint &pos) { showTagContextMenu(pos); });
 		connect(_files, &QWidget::customContextMenuRequested, this, [=](
 				const QPoint &pos) { showFileContextMenu(pos); });
+		connect(_blockedTags, &QWidget::customContextMenuRequested, this, [=](
+				const QPoint &pos) { showBlockedTagContextMenu(pos); });
+		connect(
+			_blockedTags,
+			&QTreeWidget::itemSelectionChanged,
+			this,
+			[=] {
+				_removeBlocked->setEnabled(
+					!_blockedTags->selectedItems().empty());
+			});
 
 		reload();
 	}
@@ -424,6 +444,36 @@ private:
 		return tree;
 	}
 
+	[[nodiscard]] QTreeWidget *MakeBlockedTree() {
+		auto *tree = new QTreeWidget(this);
+		tree->setColumnCount(1);
+		tree->setHeaderLabels({ u"Blacklisted tag"_q });
+		tree->setRootIsDecorated(false);
+		tree->setUniformRowHeights(true);
+		tree->setAllColumnsShowFocus(true);
+		tree->setSelectionBehavior(QAbstractItemView::SelectRows);
+		tree->setSelectionMode(QAbstractItemView::ExtendedSelection);
+		tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+		return tree;
+	}
+
+	void refreshBlockedTree() {
+		_blockedTags->clear();
+		const auto blocked = SexCat::Database::instance().BlockedTags();
+		if (blocked.isEmpty()) {
+			auto *item = new QTreeWidgetItem(_blockedTags);
+			item->setText(0, u"No blacklisted tags"_q);
+			item->setFlags(Qt::NoItemFlags);
+		} else {
+			for (const auto &tag : blocked) {
+				auto *item = new QTreeWidgetItem(_blockedTags);
+				item->setData(0, Qt::UserRole, tag);
+				item->setText(0, u"#%1"_q.arg(tag));
+			}
+		}
+		_removeBlocked->setEnabled(false);
+	}
+
 	void reload() {
 		_rows.clear();
 		_rows.reserve(kMaxSourceRows);
@@ -442,6 +492,16 @@ private:
 			item->setText(kSavedColCount, QString::number(row.count));
 			item->setText(kSavedColSize, ::Ui::FormatSizeText(row.totalSize));
 		}
+		refreshBlockedTree();
+		if (_blockedVisible) {
+			setWindowTitle(u"Sow list — Blacklist"_q);
+			_back->setVisible(true);
+			_loadMore->setVisible(false);
+			_blocked->setVisible(false);
+			_removeBlocked->setVisible(true);
+			_stack->setCurrentWidget(_blockedTags);
+			return;
+		}
 
 		const auto stillThere = !_currentTag.isEmpty()
 			&& std::any_of(
@@ -458,20 +518,38 @@ private:
 	}
 
 	void showSources() {
+		_blockedVisible = false;
 		_currentTag = QString();
 		_back->setVisible(false);
 		_loadMore->setVisible(false);
+		_blocked->setVisible(true);
+		_removeBlocked->setVisible(false);
 		setWindowTitle(u"Sow list"_q);
 		_stack->setCurrentWidget(_sources);
+	}
+
+	void showBlockedTags() {
+		_blockedVisible = true;
+		_currentTag = QString();
+		refreshBlockedTree();
+		_back->setVisible(true);
+		_loadMore->setVisible(false);
+		_blocked->setVisible(false);
+		_removeBlocked->setVisible(true);
+		setWindowTitle(u"Sow list — Blacklist"_q);
+		_stack->setCurrentWidget(_blockedTags);
 	}
 
 	void openSource(int row) {
 		if (row < 0 || row >= int(_rows.size())) {
 			return;
 		}
+		_blockedVisible = false;
 		_currentTag = _rows[row].tag;
 		fillFiles();
 		_back->setVisible(true);
+		_blocked->setVisible(true);
+		_removeBlocked->setVisible(false);
 		setWindowTitle(u"Sow list — %1"_q.arg(_rows[row].tag));
 		_stack->setCurrentWidget(_files);
 	}
@@ -480,7 +558,7 @@ private:
 		auto *item = _sources->itemAt(pos);
 		if (!item) {
 			// Q1: right-click on empty space manages the blacklist.
-			showBlockedTagsMenu(pos);
+			showBlockedTags();
 			return;
 		}
 		const auto row = _sources->indexOfTopLevelItem(item);
@@ -509,21 +587,38 @@ private:
 		menu->popup(_sources->viewport()->mapToGlobal(pos));
 	}
 
-	void showBlockedTagsMenu(const QPoint &pos) {
-		const auto blocked = SexCat::Database::instance().BlockedTags();
-		if (blocked.isEmpty()) {
-			::Ui::Toast::Show(u"No blacklisted tags"_q);
+	void showBlockedTagContextMenu(const QPoint &pos) {
+		auto *item = _blockedTags->itemAt(pos);
+		const auto tag = item
+			? item->data(0, Qt::UserRole).toString()
+			: QString();
+		if (tag.isEmpty()) {
 			return;
 		}
 		auto menu = new QMenu(this);
 		menu->setAttribute(Qt::WA_DeleteOnClose);
-		menu->addAction(u"Blacklisted tags"_q)->setEnabled(false);
-		for (const auto &tag : blocked) {
-			menu->addAction(u"Remove #%1"_q.arg(tag), [=] {
-				unblockTag(tag);
-			});
+		menu->addAction(u"Remove from blacklist"_q, [=] {
+			unblockTag(tag);
+		});
+		menu->popup(_blockedTags->viewport()->mapToGlobal(pos));
+	}
+
+	void removeSelectedBlockedTags() {
+		auto removed = 0;
+		for (auto *item : _blockedTags->selectedItems()) {
+			const auto tag = item->data(0, Qt::UserRole).toString();
+			if (!tag.isEmpty()
+				&& SexCat::Database::instance().RemoveBlockedTag(tag)) {
+				++removed;
+			}
 		}
-		menu->popup(mapToGlobal(pos));
+		if (removed == 0) {
+			::Ui::Toast::Show(u"Failed to remove from blacklist"_q);
+			return;
+		}
+		::Ui::Toast::Show(
+			u"Removed %1 tag(s) from blacklist"_q.arg(removed));
+		reload();
 	}
 
 	void blockTag(const QString &tag) {
@@ -680,12 +775,15 @@ private:
 	QPushButton *_loadMore = nullptr;
 	QPushButton *_reload = nullptr;
 	QPushButton *_blocked = nullptr;
+	QPushButton *_removeBlocked = nullptr;
 	QStackedWidget *_stack = nullptr;
 	QTreeWidget *_sources = nullptr;
 	QTreeWidget *_files = nullptr;
+	QTreeWidget *_blockedTags = nullptr;
 	std::vector<SavedSourceRow> _rows;
 	std::vector<SexCat::Entry> _fileRows;
 	QString _currentTag;
+	bool _blockedVisible = false;
 
 };
 

@@ -251,10 +251,36 @@ public:
 			verifySelected();
 		});
 		connect(repair, &QPushButton::clicked, this, [=] {
-			const auto repaired = SexCat::RepairAugmentedNames();
-			Ui::Toast::Show((repaired < 0)
-				? u"修复失败：数据库不可用"_q
-				: u"修复完成：改名 %1 个文件"_q.arg(repaired));
+			auto ids = std::vector<int64>();
+			if (!_checkedIds.empty()) {
+				ids.assign(_checkedIds.begin(), _checkedIds.end());
+			} else {
+				for (auto *item : _tree->selectedItems()) {
+					const auto id = RowIdOf(item);
+					if (id > 0) {
+						ids.push_back(int64(id));
+					}
+				}
+			}
+			const auto result = SexCat::RepairAugmentedNames(ids);
+			if (!result.available) {
+				Ui::Toast::Show(u"修复失败：数据库不可用"_q);
+			} else if (result.repaired > 0) {
+				auto text = u"修复完成：改名 %1 个文件"_q.arg(result.repaired);
+				if (result.failed > 0) {
+					text += u"，失败 %1 个"_q.arg(result.failed);
+				}
+				Ui::Toast::Show(text);
+			} else if (result.failed > 0) {
+				Ui::Toast::Show(
+					u"修复失败：%1 个文件无法重命名"_q.arg(result.failed));
+			} else if (result.missing > 0) {
+				Ui::Toast::Show(
+					u"修复失败：%1 个文件在磁盘上找不到"_q.arg(result.missing));
+			} else {
+				Ui::Toast::Show(
+					u"无需修复：文件名已符合规则或源消息不可用"_q);
+			}
 			reload();
 		});
 		connect(scan, &QPushButton::clicked, this, [=] {
