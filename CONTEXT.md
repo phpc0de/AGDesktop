@@ -745,3 +745,11 @@
 - 最终语义：Ayu 按账号持久化快捷下载目录，不改 Telegram `downloadPath` / `askDownloadPath`；设好后快捷项一键直接落盘。首次点任意快捷项（无目录）先弹目录框，选定后记住并继续本次下载；取消则中止本次。目录不存在/非目录/不可写时同样重选，取消中止。`指定文件夹全部下载`、`另存所选文件…` 继续每次弹框且不改记忆目录。未缓存文档沿用现有下载链路。
 - 代码落点（已落地）：`menu_item_download_files.cpp` 的 `AddAction` 点击时按账号解析快捷目录；首次/失效时弹目录框并写回 `ayu_settings.json`，取消则中止；`指定文件夹全部下载`/`另存所选文件…` 仍每次弹框且不改记忆目录；`AddDownloadVideosSelector::savePicked` 共用解析；`AddQuickDownloadFolderAction` 挂到全部相关菜单。`ayu_settings.h/.cpp` 新增按 userId 的 `quickDownloadFolders` JSON object 与 getter/setter；`lang.strings` 新增中文 `ayu_ChangeDownloadFolder`。未缓存文档分支保持 `SaveAndTrack`。
 - 状态：**已实施**；静态检查通过，未按 AGENTS 构建。
+
+## 61. 下载历史窗口：全选框与「仅显示文件已不存在」过滤
+- 需求（用户原话）：下载历史需要一个全选框和一个过滤框，过滤出已经不存在文件的下载历史记录。
+- 目标页面纠正：用户所说的「下载历史」是 SexCat 的 `HistoryWindow`（`ayu/sexcat/sexcat_history_window.cpp`，标题 `lng_sexcat_history_title`），不是 tdesktop 原生 `Info::Downloads` 页。
+- 过滤框：顶部工具栏新增 `QCheckBox _onlyLost`，文案「仅显示文件已不存在」；`applyFilter()` 在来源筛选后跳过 `!row.lost` 的行，`lost` 仍按既有口径 `!savedPath.isEmpty() && !QFileInfo::exists(savedPath)`，pending 行不命中；与搜索/来源/扩展名过滤取交集。
+- 全选框：原有工具栏「Select all」按钮（仅调用 `QTreeWidget::selectAll()` 高亮，不勾选记录）改为三态 `QCheckBox _selectAll`，勾选/取消勾选当前过滤后可见的全部记录（含 pending），组头同步；主选框状态由可见行勾选数实时同步为全选/部分/未选，无可见行时禁用。`QSignalBlocker` 防止程序同步回环。
+- 联动：`applyFilter()`、行/组勾选变更后调用 `syncSelectAllUi()`；过滤勾选与重载后同步 `syncCheckedUi()`；验证或按目录重定位把行从 lost 变为可用且过滤开启时，用 `applyFilter()` 重建可见行。右键菜单既有「全选」与组菜单保留。
+- 状态：**已实施**；静态检查通过，未按 AGENTS 构建。

@@ -140,12 +140,14 @@ public:
 		}
 		_search = new QLineEdit(this);
 		_search->setPlaceholderText(tr::lng_dlg_filter(tr::now));
+		_onlyLost = new QCheckBox(u"仅显示文件已不存在"_q, this);
 		auto *refresh = new QPushButton(
 			tr::lng_sexcat_refresh(tr::now),
 			this);
 		top->addWidget(_sort);
 		top->addWidget(_filter, 1);
 		top->addWidget(_search, 2);
+		top->addWidget(_onlyLost);
 		top->addWidget(refresh);
 		root->addLayout(top);
 
@@ -156,9 +158,10 @@ public:
 		auto *scan = new QPushButton(
 			tr::lng_sexcat_scan_folder(tr::now),
 			this);
-		auto *selectAll = new QPushButton(
+		_selectAll = new QCheckBox(
 			tr::lng_sexcat_select_all(tr::now),
 			this);
+		_selectAll->setTristate(true);
 		auto *repair = new QPushButton(u"修复命名"_q, this);
 		_textExt = new QCheckBox(u"文本类 (txt/pdf/epub…)"_q, this);
 		_imageExt = new QCheckBox(u"图片类 (jpg/png/webp…)"_q, this);
@@ -170,7 +173,7 @@ public:
 		actions->addWidget(_customExt);
 		actions->addWidget(verify);
 		actions->addWidget(scan);
-		actions->addWidget(selectAll);
+		actions->addWidget(_selectAll);
 		actions->addWidget(repair);
 		_deleteChecked = new QPushButton(this);
 		_restoreChecked = new QPushButton(this);
@@ -216,6 +219,9 @@ public:
 			Instance() = nullptr;
 		});
 		connect(_search, &QLineEdit::textChanged, this, [=] {
+			applyFilter();
+		});
+		connect(_onlyLost, &QCheckBox::toggled, this, [=](bool) {
 			applyFilter();
 		});
 		connect(
@@ -336,8 +342,8 @@ public:
 				}
 			});
 		});
-		connect(selectAll, &QPushButton::clicked, this, [=] {
-			_tree->selectAll();
+		connect(_selectAll, &QCheckBox::clicked, this, [=](bool) {
+			setAllVisibleChecked(_selectAll->checkState() != Qt::Unchecked);
 		});
 		connect(_binToggle, &QPushButton::clicked, this, [=] {
 			_binMode = !_binMode;
@@ -566,6 +572,9 @@ private:
 			if (peerId != PeerId(0) && row.srcPeerId != peerId) {
 				continue;
 			}
+			if (_onlyLost->isChecked() && !row.lost) {
+				continue;
+			}
 			if (!query.isEmpty()
 				&& !row.fileName.toLower().contains(query)
 				&& !row.srcTitle.toLower().contains(query)) {
@@ -663,6 +672,8 @@ private:
 				fillItem(new QTreeWidgetItem(group), *row);
 			}
 		}
+		syncCheckedUi();
+		syncSelectAllUi();
 	}
 
 	void fillGroupItem(
@@ -735,6 +746,7 @@ private:
 			_syncingChecks = false;
 		}
 		syncCheckedUi();
+		syncSelectAllUi();
 	}
 
 	void setCheckedId(uint64 id, bool checked) {
@@ -761,6 +773,56 @@ private:
 					? Qt::Checked
 					: Qt::PartiallyChecked);
 		_syncingChecks = false;
+	}
+
+	void setAllVisibleChecked(bool checked) {
+		_syncingChecks = true;
+		for (auto i = 0; i != _tree->topLevelItemCount(); ++i) {
+			auto *group = _tree->topLevelItem(i);
+			for (auto j = 0; j != group->childCount(); ++j) {
+				auto *item = group->child(j);
+				const auto id = RowIdOf(item);
+				if (id == 0) {
+					continue;
+				}
+				setCheckedId(id, checked);
+				item->setCheckState(
+					kColTime,
+					checked ? Qt::Checked : Qt::Unchecked);
+			}
+		}
+		_syncingChecks = false;
+		for (auto i = 0; i != _tree->topLevelItemCount(); ++i) {
+			recomputeGroupCheck(_tree->topLevelItem(i));
+		}
+		syncCheckedUi();
+		syncSelectAllUi();
+	}
+
+	void syncSelectAllUi() {
+		auto total = 0;
+		auto checked = 0;
+		for (auto i = 0; i != _tree->topLevelItemCount(); ++i) {
+			auto *group = _tree->topLevelItem(i);
+			for (auto j = 0; j != group->childCount(); ++j) {
+				const auto id = RowIdOf(group->child(j));
+				if (id == 0) {
+					continue;
+				}
+				++total;
+				if (_checkedIds.contains(id)) {
+					++checked;
+				}
+			}
+		}
+		QSignalBlocker blocker(_selectAll);
+		_selectAll->setEnabled(total > 0);
+		_selectAll->setCheckState(
+			checked == 0
+				? Qt::Unchecked
+				: checked == total
+					? Qt::Checked
+					: Qt::PartiallyChecked);
 	}
 
 	void checkGroup(QTreeWidgetItem *group, bool checked) {
@@ -856,6 +918,14 @@ private:
 		_syncingChecks = false;
 	}
 
+	void refreshRowAfterLostChange(uint64 id) {
+		if (_onlyLost->isChecked()) {
+			applyFilter();
+		} else {
+			refreshRow(id);
+		}
+	}
+
 	void refreshRow(uint64 id) {
 		const auto row = findRow(id);
 		if (!row) {
@@ -920,7 +990,7 @@ private:
 		row->verifying = false;
 		row->hashMismatch = (sha.isEmpty() || row->sha256 != sha);
 		row->lost = row->hashMismatch ? row->lost : false;
-		refreshRow(id);
+		refreshRowAfterLostChange(id);
 		Ui::Toast::Show(row->hashMismatch
 			? tr::lng_sexcat_verify_failed(tr::now)
 			: tr::lng_sexcat_verify_ok(tr::now));
@@ -1021,13 +1091,13 @@ private:
 		}
 		if (*found == row->savedPath) {
 			row->lost = false;
-			refreshRow(id);
+			refreshRowAfterLostChange(id);
 			return;
 		}
 		SexCat::RelinkMovedEntry(EntryFromRow(*row), *found);
 		row->savedPath = *found;
 		row->lost = false;
-		refreshRow(id);
+		refreshRowAfterLostChange(id);
 		Ui::Toast::Show(u"Relocated: "_q + *found);
 	}
 
@@ -1407,6 +1477,8 @@ private:
 	int _sortMode = 0;
 	QComboBox *_filter = nullptr;
 	QLineEdit *_search = nullptr;
+	QCheckBox *_onlyLost = nullptr;
+	QCheckBox *_selectAll = nullptr;
 	QCheckBox *_textExt = nullptr;
 	QCheckBox *_imageExt = nullptr;
 	QLineEdit *_customExt = nullptr;
