@@ -35,6 +35,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_widgets.h"
 
 // AyuGram includes
+#include "ayu/ayu_settings.h"
 #include "ayu/sexcat/sexcat_save_hook.h"
 #include "base/unique_qptr.h"
 #include "history/history.h"
@@ -43,6 +44,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/menu/menu_add_action_callback.h"
 
 
+#include <QFileInfo>
 #include <QStringList>
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
 #include <QMenu>
@@ -74,40 +76,114 @@ using Photos = std::vector<std::pair<not_null<PhotoData*>, FullMsgId>>;
 	return false;
 }
 
-// One folder dialog for the whole batch when forced or configured, silent save otherwise.
-void ChooseFolderAndSave(
+QString WithFolderSlash(QString path) {
+	if (path.isEmpty()) {
+		return path;
+	}
+	path = QDir::fromNativeSeparators(path);
+	if (!path.endsWith('/')) {
+		path += '/';
+	}
+	return path;
+}
+
+bool UsableFolder(const QString &path) {
+	const auto info = QFileInfo(path);
+	return info.exists() && info.isDir() && info.isWritable();
+}
+
+QString InitialDownloadPath() {
+	const auto path = Core::App().settings().downloadPath();
+	if (!path.isEmpty() && path != FileDialog::Tmp()) {
+		return path.left(path.size() - (path.endsWith('/') ? 1 : 0));
+	}
+	return QString();
+}
+
+void ChooseFolder(
 		base::weak_ptr<Window::SessionController> weak,
-		Fn<void(const QString &folderPath)> save,
-		bool forceFolderDialog) {
+		const QString &initialPath,
+		Fn<void(const QString &folderPath)> save) {
 	const auto controller = weak.get();
 	if (!controller) {
 		return;
 	}
-	if (forceFolderDialog || Core::App().settings().askDownloadPath()) {
-		const auto initialPath = [] {
-			const auto path = Core::App().settings().downloadPath();
-			if (!path.isEmpty() && path != FileDialog::Tmp()) {
-				return path.left(path.size()
-					- (path.endsWith('/') ? 1 : 0));
+	FileDialog::GetFolder(
+		controller->window().widget().get(),
+		tr::lng_download_path_choose(tr::now),
+		initialPath,
+		[weak, save = std::move(save)](const QString &result) {
+			if (!weak.get() || result.isEmpty()) {
+				return;
 			}
-			return QString();
-		}();
-		const auto handleFolder = [=](const QString &result) {
-			if (!result.isEmpty()) {
-				const auto folderPath = result.endsWith('/')
-					? result
-					: (result + '/');
-				save(folderPath);
-			}
-		};
-		FileDialog::GetFolder(
-			controller->window().widget().get(),
-			tr::lng_download_path_choose(tr::now),
-			initialPath,
-			handleFolder);
-	} else {
-		save(QString());
+			save(WithFolderSlash(result));
+		});
+}
+
+void ChooseFolderAndSave(
+		base::weak_ptr<Window::SessionController> weak,
+		Fn<void(const QString &folderPath)> save) {
+	ChooseFolder(weak, InitialDownloadPath(), std::move(save));
+}
+
+void ChooseQuickFolderAndSave(
+		base::weak_ptr<Window::SessionController> weak,
+		Fn<void(const QString &folderPath)> save) {
+	const auto controller = weak.get();
+	if (!controller) {
+		return;
 	}
+	const auto userId = controller->session().userId().bare;
+	const auto stored = AyuSettings::getInstance().quickDownloadFolder(userId);
+	if (UsableFolder(stored)) {
+		save(WithFolderSlash(stored));
+		return;
+	}
+	ChooseFolder(
+		weak,
+		InitialDownloadPath(),
+		[weak, userId, save = std::move(save)](
+				const QString &folderPath) {
+			if (!weak.get()) {
+				return;
+			}
+			AyuSettings::getInstance().setQuickDownloadFolder(
+				userId,
+				folderPath);
+			save(folderPath);
+		});
+}
+
+void AddQuickDownloadFolderAction(
+		not_null<Ui::PopupMenu*> menu,
+		not_null<Window::SessionController*> controller) {
+	const auto weak = base::make_weak(controller);
+	menu->addAction(
+		tr::ayu_ChangeDownloadFolder(tr::now),
+		[weak] {
+			const auto controller = weak.get();
+			if (!controller) {
+				return;
+			}
+			const auto userId = controller->session().userId().bare;
+			const auto stored = AyuSettings::getInstance()
+				.quickDownloadFolder(userId);
+			const auto initialPath = UsableFolder(stored)
+				? stored
+				: InitialDownloadPath();
+			ChooseFolder(
+				weak,
+				initialPath,
+				[weak, userId](const QString &folderPath) {
+					if (!weak.get()) {
+						return;
+					}
+					AyuSettings::getInstance().setQuickDownloadFolder(
+						userId,
+						folderPath);
+				});
+		},
+		&st::menuIconShowInFolder);
 }
 
 void AddAction(
@@ -153,23 +229,9 @@ void AddAction(
 	}
 
 	const auto weak = base::make_weak(controller);
-	const auto quickPath = [&] {
-		const auto downloadPath = Core::App().settings().downloadPath();
-		auto path = downloadPath.isEmpty()
-			? File::DefaultDownloadPath(&controller->session())
-			: (downloadPath == FileDialog::Tmp())
-			? controller->session().local().tempDirectory()
-			: downloadPath;
-		if (path.isEmpty()) {
-			return path;
-		}
-		if (!path.endsWith('/')) {
-			path += '/';
-		}
-		QDir().mkpath(path);
-		return path;
-	}();
-	const auto saveImages = [=](const QString &folderPath) {
+	const auto saveImages = [=](
+			const QString &folderPath,
+			const QString &quickPath) {
 		const auto controller = weak.get();
 		if (!controller) {
 			return;
@@ -277,7 +339,9 @@ void AddAction(
 			}, *lifetime);
 		}
 	};
-	const auto saveDocuments = [=](const QString &folderPath) {
+	const auto saveDocuments = [=](
+			const QString &folderPath,
+			const QString &quickPath) {
 		for (const auto &[document, origin] : documents) {
 			if (!folderPath.isEmpty()
 				|| !document->filepath(true).isEmpty()) {
@@ -299,22 +363,30 @@ void AddAction(
 		}
 	};
 
+	const auto saveAll = [=](
+			const QString &folderPath,
+			const QString &quickPath) {
+		saveImages(folderPath, quickPath);
+		saveDocuments(folderPath, quickPath);
+		if (photos.size() + documents.size() > 1) {
+			Ui::Toast::Show(Ui::Toast::Config{
+				.text = TextWithEntities{
+					tr::ayu_BatchDownloadStarted(tr::now),
+				},
+			});
+		}
+		callback();
+	};
 	menu->addAction(text, [=] {
-		ChooseFolderAndSave(
-			weak,
-			[=](const QString &folderPath) {
-				saveImages(folderPath);
-				saveDocuments(folderPath);
-				if (photos.size() + documents.size() > 1) {
-					Ui::Toast::Show(Ui::Toast::Config{
-						.text = TextWithEntities{
-							tr::ayu_BatchDownloadStarted(tr::now),
-						},
-					});
-				}
-				callback();
-			},
-			forceFolderDialog);
+		if (forceFolderDialog) {
+			ChooseFolderAndSave(weak, [=](const QString &folderPath) {
+				saveAll(folderPath, QString());
+			});
+		} else {
+			ChooseQuickFolderAndSave(weak, [=](const QString &quickPath) {
+				saveAll(QString(), quickPath);
+			});
+		}
 	}, icon);
 }
 
@@ -356,28 +428,14 @@ void AddDownloadVideosSelector(
 			},
 		});
 	};
-	const auto savePicked = [=](const QString &folderPath) {
+	const auto savePicked = [=](
+			const QString &folderPath,
+			const QString &quickPath) {
 		const auto controller = weak.get();
 		if (!controller) {
 			return;
 		}
 		const auto session = &controller->session();
-		const auto quickPath = [&] {
-			const auto downloadPath = Core::App().settings().downloadPath();
-			auto path = downloadPath.isEmpty()
-				? File::DefaultDownloadPath(session)
-				: (downloadPath == FileDialog::Tmp())
-				? session->local().tempDirectory()
-				: downloadPath;
-			if (path.isEmpty()) {
-				return path;
-			}
-			if (!path.endsWith('/')) {
-				path += '/';
-			}
-			QDir().mkpath(path);
-			return path;
-		}();
 		auto batchTags = QStringList();
 		for (const auto &[document, fullId] : videos) {
 			if (const auto item = session->data().message(fullId)) {
@@ -439,7 +497,9 @@ void AddDownloadVideosSelector(
 				});
 				return;
 			}
-			ChooseFolderAndSave(weak, savePicked, false);
+			ChooseQuickFolderAndSave(weak, [=](const QString &quickPath) {
+				savePicked(QString(), quickPath);
+			});
 		},
 		&st::menuIconDownload);
 }
@@ -488,6 +548,7 @@ void AddDownloadFilesAction(
 		tr::ayu_DownloadFilesAs(tr::now),
 		nullptr,
 		true);
+	AddQuickDownloadFolderAction(menu, window);
 }
 
 void AddDownloadFilesAction(
@@ -529,6 +590,7 @@ void AddDownloadFilesAction(
 		tr::ayu_DownloadFilesAs(tr::now),
 		nullptr,
 		true);
+	AddQuickDownloadFolderAction(menu, window);
 }
 
 void AddDownloadAlbumAction(
@@ -595,6 +657,7 @@ void AddDownloadAlbumAction(
 			[] {},
 			tr::ayu_DownloadAlbumPhotos(tr::now));
 	}
+	AddQuickDownloadFolderAction(menu, window);
 }
 
 } // namespace Menu

@@ -9184,6 +9184,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "ayu_DownloadAlbumAs" = "指定文件夹全部下载";
 "ayu_DownloadAlbumPhotos" = "全部下载照片";
 "ayu_DownloadFilesAs" = "另存所选文件...";
+"ayu_ChangeDownloadFolder" = "更改全部下载文件夹...";
 "ayu_CancelAllDownloading" = "取消全部下载";
 "ayu_SelectVideosToDownload" = "选择视频下载...";
 "ayu_DownloadSelectedVideos" = "下载所选视频";

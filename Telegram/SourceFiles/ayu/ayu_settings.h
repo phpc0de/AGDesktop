@@ -290,6 +290,9 @@ public:
 		return _localPeerTagsChanges.events();
 	}
 
+	[[nodiscard]] QString quickDownloadFolder(uint64 userId) const;
+	void setQuickDownloadFolder(uint64 userId, const QString &path);
+
 	void validate();
 
 	[[nodiscard]] bool saveDeletedMessages() const { return _saveDeletedMessages.current(); }
@@ -676,6 +679,7 @@ private:
 	std::map<uint64, uint8> _chatGroupMarks;
 	std::map<uint64, QString> _chatGroupMarkLabels;
 	std::map<uint64, QString> _localPeerTags;
+	std::map<uint64, QString> _quickDownloadFolders;
 	std::map<int64, bool> _pinOverrides;
 	rpl::event_stream<> _localPeerTagsChanges;
 	rpl::variable<bool> _filtersEnabled = false;

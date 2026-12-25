@@ -569,6 +569,30 @@ void AyuSettings::setLocalPeerTags(
 	_localPeerTagsChanges.fire({});
 }
 
+QString AyuSettings::quickDownloadFolder(uint64 userId) const {
+	const auto it = _quickDownloadFolders.find(userId);
+	return (it != end(_quickDownloadFolders)) ? it->second : QString();
+}
+
+void AyuSettings::setQuickDownloadFolder(
+		uint64 userId,
+		const QString &path) {
+	if (path.isEmpty()) {
+		if (_quickDownloadFolders.erase(userId) == 0) {
+			return;
+		}
+	} else if (const auto it = _quickDownloadFolders.find(userId);
+			it != end(_quickDownloadFolders)) {
+		if (it->second == path) {
+			return;
+		}
+		it->second = path;
+	} else {
+		_quickDownloadFolders[userId] = path;
+	}
+	save();
+}
+
 void AyuSettings::validate() {
 	AyuSettings defaults;
 	auto modified = false;
@@ -1216,6 +1240,11 @@ void to_json(nlohmann::json &j, const AyuSettings &s) {
 		localPeerTags[std::to_string(key)] = value.toStdString();
 	}
 
+	auto quickDownloadFolders = nlohmann::json::object();
+	for (const auto &[key, value] : s._quickDownloadFolders) {
+		quickDownloadFolders[std::to_string(key)] = value.toStdString();
+	}
+
 	auto pinOverrides = nlohmann::json::object();
 	for (const auto &[key, value] : s._pinOverrides) {
 		pinOverrides[std::to_string(key)] = value;
@@ -1233,6 +1262,7 @@ void to_json(nlohmann::json &j, const AyuSettings &s) {
 		{"chatGroupMarks", chatGroupMarks},
 		{"chatGroupMarkLabels", chatGroupMarkLabels},
 		{"localPeerTags", localPeerTags},
+		{"quickDownloadFolders", quickDownloadFolders},
 		{"pinOverrides", pinOverrides},
 		{"filtersEnabled", s._filtersEnabled.current()},
 		{"filtersEnabledInChats", s._filtersEnabledInChats.current()},
@@ -1383,6 +1413,19 @@ void from_json(const nlohmann::json &j, AyuSettings &s) {
 			tags = tags.simplified();
 			if (!tags.isEmpty()) {
 				s._localPeerTags[std::stoull(key)] = tags;
+			}
+		}
+	}
+	if (j.contains("quickDownloadFolders")
+		&& j["quickDownloadFolders"].is_object()) {
+		s._quickDownloadFolders.clear();
+		for (const auto &[key, value] : j["quickDownloadFolders"].items()) {
+			if (!value.is_string()) {
+				continue;
+			}
+			const auto path = QString::fromStdString(value.get<std::string>());
+			if (!path.isEmpty()) {
+				s._quickDownloadFolders[std::stoull(key)] = path;
 			}
 		}
 	}

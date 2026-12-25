@@ -734,3 +734,14 @@
 - 修复（3 文件 +14/-3）：①`lookupSpoilerTagMedia()` caption 分支只在 `part.item->isMediaSensitive()` 时返回该 part，否则回落到原首项判定（敏感或 extendedMediaPreview）；②`Photo::drawSpoilerTag` / `Gif::drawSpoilerTag` 入口 `if (!_spoiler) return;`；③`Photo::spoilerTagLink` / `Gif::spoilerTagLink` 在 `_spoiler` 为空时返回 nullptr（兜住黑名单标签运行期变敏感、旧媒体 `_spoiler` 尚未重建的窗口）。
 - 验证：git diff --check 通过；按 AGENTS.md 不构建。
 - 待用户实测 .50。
+
+## 60. R19 grill：全部下载的默认落点与 Telegram 默认下载路径解耦
+- 用户（/grill，明确先讨论不写码）：习惯点「全部下载」，但不喜欢它当前落点；不想修改 Telegram 默认下载路径，因为其他下载还在用；要独立可控的快捷保存目录。
+- 当前实现事实（`menu_item_download_files.cpp`）：所有 `AddAction` 快捷项（全部下载/全部视频下载/全部下载照片/单附件快捷项）共用 `Core::App().settings().downloadPath()`，未设时回退 `File::DefaultDownloadPath(session)`；若 `askDownloadPath` 开启则每次弹目录框；`指定文件夹全部下载` 才强制每次弹框。现有行为没有独立的「全部下载」目录。
+- 方向（未定案）：新增仅属于 Ayu 右键快捷下载的持久化目录，不写入、不改动 Telegram 的 `downloadPath`；需要一次设置入口、明确适用范围与失效处理，待用户裁决后进码。
+- 待裁决：①作用范围（仅「全部下载」vs 所有快捷下载项）；②设置入口（右键独立设置项 / 首次弹框记忆 / 复用「指定文件夹全部下载」的最近目录）；③目录失效时（重选 / 回退 Telegram 默认 / 报错不落盘）。
+- **用户裁决（已回执）**：①=B 所有快捷下载项；②=B 首次点快捷项弹框选目录并记住，之后同一菜单常驻「更改全部下载文件夹…」；③=A 目录失效/不可写时弹框重选并更新，取消则本次不保存。
+- **追加裁决（定稿）**：① 多选消息的快捷下载与「选择视频下载…」勾选确认全部纳入同一账号目录；②「更改全部下载文件夹…」常驻所有含快捷下载项的右键菜单；③ 目录设置按账号隔离（key = `session->userId().bare`），跨账号各存一份；④ 未缓存文档保持现有 `SaveAndTrack` 分支不动（用户明确不管）。
+- 最终语义：Ayu 按账号持久化快捷下载目录，不改 Telegram `downloadPath` / `askDownloadPath`；设好后快捷项一键直接落盘。首次点任意快捷项（无目录）先弹目录框，选定后记住并继续本次下载；取消则中止本次。目录不存在/非目录/不可写时同样重选，取消中止。`指定文件夹全部下载`、`另存所选文件…` 继续每次弹框且不改记忆目录。未缓存文档沿用现有下载链路。
+- 代码落点（已落地）：`menu_item_download_files.cpp` 的 `AddAction` 点击时按账号解析快捷目录；首次/失效时弹目录框并写回 `ayu_settings.json`，取消则中止；`指定文件夹全部下载`/`另存所选文件…` 仍每次弹框且不改记忆目录；`AddDownloadVideosSelector::savePicked` 共用解析；`AddQuickDownloadFolderAction` 挂到全部相关菜单。`ayu_settings.h/.cpp` 新增按 userId 的 `quickDownloadFolders` JSON object 与 getter/setter；`lang.strings` 新增中文 `ayu_ChangeDownloadFolder`。未缓存文档分支保持 `SaveAndTrack`。
+- 状态：**已实施**；静态检查通过，未按 AGENTS 构建。
