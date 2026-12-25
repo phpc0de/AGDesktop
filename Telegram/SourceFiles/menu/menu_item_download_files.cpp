@@ -539,20 +539,22 @@ void AddDownloadAlbumAction(
 		return;
 	}
 	const auto group = item->history()->owner().groups().find(item);
-	if (!group || group->items.size() < 2) {
-		return;
-	}
+	const auto isAlbum = group && group->items.size() >= 2;
 	auto docs = Documents();
 	auto photos = Photos();
-	for (const auto &groupItem : group->items) {
-		if (!Collected(groupItem.get(), docs, photos)) {
-			return;
+	if (isAlbum) {
+		for (const auto &groupItem : group->items) {
+			if (!Collected(groupItem.get(), docs, photos)) {
+				return;
+			}
 		}
+	} else if (!Collected(item, docs, photos)) {
+		return;
 	}
 	if (docs.empty() && photos.empty()) {
 		return;
 	}
-	// WHY: the album keeps all three entry points the user relies on:
+	// WHY: albums and single attachments keep all three entry points:
 	// quick all, quick videos-only, and all into the chosen folder.
 	AddAction(
 		menu,
